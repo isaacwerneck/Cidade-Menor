@@ -15,6 +15,8 @@ function run(command, args, options = {}) {
   return execFileSync(command, args, {
     cwd: root,
     encoding: "utf8",
+    // No Windows, npm é um arquivo .cmd e o Node exige shell para executá-lo.
+    shell: process.platform === "win32" && command.endsWith(".cmd"),
     stdio: options.inherit ? "inherit" : ["ignore", "pipe", "pipe"],
   })?.trim();
 }
@@ -150,7 +152,12 @@ process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
 try {
-  assertGitRepository();
+  try {
+    assertGitRepository();
+  } catch {
+    console.error("[cidade] rode isto dentro do clone do repositório Cidade-Menor.");
+    process.exit(1);
+  }
   const branch = currentBranch();
   console.log(`[cidade] repositório: ${git(["remote", "get-url", "origin"])} (${branch})`);
   if (checkOnly) {
@@ -163,7 +170,6 @@ try {
   setInterval(checkForUpdates, pollMs);
   console.log(`[cidade] verificando GitHub a cada ${Math.round(pollMs / 1000)}s. Ctrl+C para parar.`);
 } catch (error) {
-  console.error("[cidade] rode isto dentro do clone do repositório Cidade-Menor.");
-  console.error(error.message);
+  console.error("[cidade] falha ao iniciar:", error.message);
   process.exit(1);
 }
