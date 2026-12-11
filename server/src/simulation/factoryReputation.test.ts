@@ -62,7 +62,7 @@ legacyFactories[1].reputation = 88;
 legacyFactories[2].reputation = 500;
 const migratedV43 = migrateWorld(legacyV42);
 assert.ok(migratedV43, "save v42 migra para v43");
-assert.equal(migratedV43.version, 43);
+assert.equal(migratedV43.version, 44);
 assert.equal(migratedV43.factories[0].reputation, 50, "save antigo começa em 50");
 assert.equal(migratedV43.factories[1].reputation, 88, "reputação guardada é preservada");
 assert.equal(migratedV43.factories[2].reputation, 100, "reputação inválida é presa a 100");
@@ -178,7 +178,7 @@ assert.equal(mover.jobFactoryId, "componentes",
 // Fumaça: 5 dias de simulação mantêm a versão e a reputação em [0, 100].
 const simWorld = createWorld(777);
 for (let day = 0; day < 5; day++) advanceDay(simWorld, () => {});
-assert.equal(simWorld.version, 43);
+assert.equal(simWorld.version, 44);
 for (const factory of simWorld.factories) {
   assert.ok(factory.reputation >= 0 && factory.reputation <= 100,
     `reputação da ${factory.name} sempre em [0, 100]`);

@@ -12,6 +12,7 @@ import { advanceSecondCity, advanceSecondCityWorks, createWorld, migrateWorld } 
 import {
   canAffordSettlementWork, nextSettlementWorkFor,
   SECOND_CITY_FOUNDERS_MAX, SECOND_CITY_FOUNDERS_MIN, SECOND_CITY_MIN_DAY, SECOND_CITY_MIN_POPULATION,
+  SECOND_CITY_PRESSURE_DAYS,
   SETTLEMENT_HOUSE_SPOTS, SETTLEMENT_MARKET_SPOT, SETTLEMENT_PRODUCTION_SPOT, SETTLEMENT_SCHOOL_SPOT,
   SETTLEMENT_TOWNHALL_SPOT, SETTLEMENT_WORKS, SETTLEMENT_WORK_SPOTS,
   settlementWorkCompleteToday, settlementWorkFor, settlementWorkLabelFor,
@@ -94,7 +95,7 @@ legacyV39.secondCity = {
 };
 const migratedV40 = migrateWorld(legacyV39);
 assert.ok(migratedV40, "save v39 migra para v40");
-assert.equal(migratedV40.version, 43);
+assert.equal(migratedV40.version, 44);
 assert.equal(migratedV40.secondCity?.currentWork, undefined, "save antigo começa sem obra em andamento");
 assert.deepEqual(migratedV40.secondCity?.worksBuilt, [], "save antigo começa sem obras prontas");
 assert.equal(migratedV40.secondCity?.worksSpentTotal, 0, "save antigo começa sem gasto em obras");
@@ -145,6 +146,7 @@ assert.equal(foundingWorld.residents.filter((resident) => resident.alive).length
 foundingWorld.residents.forEach((resident, index) => {
   resident.homeId = foundingHouseIds[index % foundingHouseIds.length];
 });
+foundingWorld.secondCityPressureDays = SECOND_CITY_PRESSURE_DAYS - 1;
 const foundingLog: string[] = [];
 advanceSecondCity(foundingWorld, (message) => foundingLog.push(message));
 assert.ok(foundingWorld.secondCity, "segunda cidade fundada com demanda");

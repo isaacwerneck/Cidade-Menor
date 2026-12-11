@@ -131,7 +131,7 @@ baseV40.secondCity = {
 const legacyV40 = baseV40;
 const migratedV41 = migrateWorld(legacyV40);
 assert.ok(migratedV41, "save v40 migra para v41");
-assert.equal(migratedV41.version, 43);
+assert.equal(migratedV41.version, 44);
 assert.equal(migratedV41.secondCity?.specializationTransition, undefined, "save antigo começa sem transição em andamento");
 const withTransition = JSON.parse(JSON.stringify(migratedV41)) as Record<string, unknown>;
 (withTransition.secondCity as Record<string, unknown>).specializationTransition = {

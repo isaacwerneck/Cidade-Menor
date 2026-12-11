@@ -2,10 +2,12 @@
 // Regras puras e determinísticas: nada aqui toca o mundo nem o relógio.
 // A segunda cidade nasce na Ilha da Gaivota quando a cidade principal já
 // tem gente e moradia suficientes — demanda, não desbloqueio: 1 ano de
-// cidade, 18 moradores vivos e nenhuma vaga nas casas construídas. Depois
-// de fundada, moradores podem migrar para lá de barco (rolagem rara por
-// pessoa) e migrantes podem chegar de barco quando há vaga e trabalho na
-// cidade principal. Comércio entre cidades fica para a próxima fatia.
+// cidade, 18 moradores vivos e 30 dias seguidos com pelo menos 85% das
+// vagas de moradia ocupadas (v0.65.0: antes era "nenhuma vaga", o que a
+// construção absorvia antes do gatilho disparar). Depois de fundada,
+// moradores podem migrar para lá de barco (rolagem rara por pessoa) e
+// migrantes podem chegar de barco quando há vaga e trabalho na cidade
+// principal. Comércio entre cidades fica para a próxima fatia.
 
 import type { ItemId, Resident } from "./types";
 import type { SecondaryIslandSummary } from "./terrain";
@@ -341,17 +343,44 @@ export function hasHousingVacancy(
   return houses.some((house) => (occupancy.get(house.id) ?? 0) < house.capacity);
 }
 
-/** Condições de fundação: 1 ano, 18 vivos, nenhuma vaga, ainda sem segunda cidade. */
+/** Ocupação mínima das moradias para contar pressão de fundação (v0.65.0,
+ *  Fase 7, RF-27): 85% das vagas ocupadas. Abaixo disso a cidade ainda
+ *  tem fôlego — a pressão só conta quando as casas estão quase cheias. */
+export const SECOND_CITY_OCCUPANCY_THRESHOLD = 0.85;
+/** Dias seguidos com ocupação ≥85% para fundar a segunda cidade (v0.65.0):
+ *  30 dias (um mês simulado de aperto). Um pico de um dia não funda nada;
+ *  a pressão precisa se sustentar — e zera se a ocupação cair abaixo do
+ *  limiar (nova casa pronta, morte ou saída de moradores). */
+export const SECOND_CITY_PRESSURE_DAYS = 30;
+
+/** Ocupação das moradias construídas: moradores vivos / vagas totais
+ *  (0 sem capacidade — sem casa construída não há pressão nenhuma). */
+export function housingOccupancyRatioFor(alivePopulation: number, totalCapacity: number): number {
+  if (!Number.isFinite(alivePopulation) || !Number.isFinite(totalCapacity)) return 0;
+  if (totalCapacity <= 0) return 0;
+  return Math.max(0, Math.floor(alivePopulation)) / Math.floor(totalCapacity);
+}
+
+/** Condições de fundação (v0.65.0): 1 ano, 18 vivos, ocupação ≥85% das
+ *  vagas sustentada por 30 dias seguidos, ainda sem segunda cidade. O
+ *  gatilho antigo ("nenhuma vaga") nunca disparava no mundo padrão porque
+ *  a construção abria lote no mesmo dia em que as casas enchiam; com 85%
+ *  a fundação acontece antes do esgotamento total, mas continua exigindo
+ *  gente de verdade, fundadores elegíveis (regra de `pickFounders`, fora
+ *  daqui) e a travessia de barco — nada nasce do nada. */
 export function secondCityDueToday(args: {
   day: number;
   alivePopulation: number;
-  hasVacancy: boolean;
+  occupancyRatio: number;
+  pressureDays: number;
   hasSecondCity: boolean;
 }): boolean {
   if (args.hasSecondCity) return false;
   if (!Number.isFinite(args.day) || args.day < SECOND_CITY_MIN_DAY) return false;
   if (args.alivePopulation < SECOND_CITY_MIN_POPULATION) return false;
-  return !args.hasVacancy;
+  if (!Number.isFinite(args.occupancyRatio) || args.occupancyRatio < SECOND_CITY_OCCUPANCY_THRESHOLD) return false;
+  if (!Number.isFinite(args.pressureDays) || Math.floor(args.pressureDays) < SECOND_CITY_PRESSURE_DAYS) return false;
+  return true;
 }
 
 /**

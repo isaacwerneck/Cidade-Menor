@@ -19,7 +19,7 @@ import {
   hasSettlementService, migrationInBoostDueToday, migrationInDueToday,
   monthlyServicesCostFor, secondCityBirthDueToday,
   SECOND_CITY_BIRTH_ROLL_DAYS, SECOND_CITY_FOUNDERS_MAX, SECOND_CITY_FOUNDERS_MIN,
-  SECOND_CITY_MIN_DAY, SECOND_CITY_MIN_POPULATION,
+  SECOND_CITY_MIN_DAY, SECOND_CITY_MIN_POPULATION, SECOND_CITY_PRESSURE_DAYS,
   SETTLEMENT_HOUSE_SPOTS, SETTLEMENT_LAMP_SPOTS, SETTLEMENT_MARKET_SPOT,
   SETTLEMENT_PRODUCTION_SPOT, SETTLEMENT_SCHOOL_SPOT, SETTLEMENT_SERVICES,
   SETTLEMENT_TOWNHALL_SPOT, SETTLEMENT_WORK_SPOTS,
@@ -159,7 +159,7 @@ legacyV41.secondCity = {
 };
 const migratedV42 = migrateWorld(legacyV41);
 assert.ok(migratedV42, "save v41 migra para v42");
-assert.equal(migratedV42.version, 43);
+assert.equal(migratedV42.version, 44);
 assert.deepEqual(migratedV42.secondCity?.services, [], "save antigo começa sem serviços");
 assert.equal(migratedV42.secondCity?.servicesSpentTotal, 0, "save antigo começa sem gasto em serviços");
 const withServices = JSON.parse(JSON.stringify(migratedV42)) as Record<string, unknown>;
@@ -200,6 +200,7 @@ assert.equal(foundingWorld.residents.filter((resident) => resident.alive).length
 foundingWorld.residents.forEach((resident, index) => {
   resident.homeId = foundingHouseIds[index % foundingHouseIds.length];
 });
+foundingWorld.secondCityPressureDays = SECOND_CITY_PRESSURE_DAYS - 1;
 const foundingLog: string[] = [];
 advanceSecondCity(foundingWorld, (message) => foundingLog.push(message));
 assert.ok(foundingWorld.secondCity, "segunda cidade fundada com demanda");

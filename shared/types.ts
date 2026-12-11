@@ -180,7 +180,7 @@ export interface WorldEvent {
 }
 
 export interface WorldState {
-  version: 43;
+  version: 44;
   mode: "observer";
   seed: number;
   layoutVersion?: number;
@@ -202,6 +202,12 @@ export interface WorldState {
   houses: HouseRecord[];
   /** Segunda cidade na Ilha da Gaivota (v32, Fase 7); ausente = ainda não fundada. */
   secondCity?: SecondCity;
+  /** Dias seguidos com ocupação ≥85% das moradias construídas (v44, Fase 7):
+   *  contador da pressão que funda a segunda cidade — soma 1 por dia de
+   *  aperto e zera quando a ocupação cai abaixo do limiar (nova casa
+   *  pronta, morte ou saída). Sem segunda cidade fundada, o contador
+   *  recomeça do zero a cada alívio; depois da fundação não é mais usado. */
+  secondCityPressureDays?: number;
   /** Comércio entre cidades (v33, Fase 7); ausente = barco ainda não partiu. */
   trade?: TradeState;
   events: WorldEvent[];

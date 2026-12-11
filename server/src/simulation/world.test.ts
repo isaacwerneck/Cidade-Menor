@@ -44,7 +44,7 @@ import {
 import { fogFactorFor, rainDropCountFor, weatherForDay, WEATHER_LABELS } from "../../../shared/weather";
 import {
   accumulateTradeDemand, bestSpecializationFor, canAffordSpecializationTransition, councilSizeFor, councilVotesFor, electionDueToday, FOUNDER_MAX_AGE, FOUNDER_MIN_AGE, hasHousingVacancy,
-  hasSettlementMarket, hasSettlementSchool, housesForPopulation, mayorForTerm,
+  hasSettlementMarket, hasSettlementSchool, housesForPopulation, housingOccupancyRatioFor, mayorForTerm,
   migrantAgeFor, migrantMoneyFor, migrantProfessionFor, migrationInDueToday,
   migrationOutDueToday, MIGRATION_IN_ROLL_DAYS, MIGRATION_OUT_ROLL_DAYS,
   monthlyTaxFor, monthlyUpkeepFor, nextElectionDay, pickFounders, PRODUCTION_BUILDING_LABELS,
@@ -58,6 +58,7 @@ import {
   SPECIALIZATION_TRANSITION_BASE_COST,
   SECOND_CITY_BIRTH_ROLL_DAYS, SECOND_CITY_FOUNDERS_MAX, SECOND_CITY_FOUNDERS_MIN, SECOND_CITY_HOUSE_CAPACITY,
   SECOND_CITY_MARKET_HOUSES, SECOND_CITY_MAX_HOUSES, SECOND_CITY_MAYOR_TERM_DAYS, SECOND_CITY_MIN_DAY,
+  SECOND_CITY_OCCUPANCY_THRESHOLD, SECOND_CITY_PRESSURE_DAYS,
   SECOND_CITY_MIN_POPULATION, SECOND_CITY_SCHOOL_HOUSES, SECOND_CITY_TAX_PER_RESIDENT_PER_MONTH,
   SECOND_CITY_UPKEEP_PER_HOUSE_PER_MONTH, SETTLEMENT_HOUSE_SPOTS, SETTLEMENT_MARKET_SPOT,
   SETTLEMENT_SCHOOL_SPOT, SETTLEMENT_TOWNHALL_SPOT, specializationForIsland, weeklyProductionFor,
@@ -218,7 +219,7 @@ for (const resident of legacyV3.residents as Record<string, unknown>[]) {
 }
 const migrated = migrateWorld(legacyV3);
 assert.ok(migrated, "migração v3→v4 retornou nula");
-assert.equal(migrated.version, 43);
+assert.equal(migrated.version, 44);
 assert.equal(migrated.seed, legacy.seed);
 assert.equal(migrated.residents.length, legacy.residents.length);
 assert.equal(migrated.factories.length, legacy.factories.length);
@@ -238,7 +239,7 @@ for (const resident of legacyV4.residents as Record<string, unknown>[]) {
 }
 const migratedV5 = migrateWorld(legacyV4);
 assert.ok(migratedV5, "migração v4→v5 retornou nula");
-assert.equal(migratedV5.version, 43);
+assert.equal(migratedV5.version, 44);
 assert.equal(migratedV5.residents.length, migrated.residents.length);
 assert.ok(migratedV5.residents.every((r) => (r.sex === "F" || r.sex === "M") && r.alive === true && Array.isArray(r.parentIds)));
 assert.ok(migratedV5.residents.slice(0, 2).every((r) => r.partnerId), "casal inicial da casa 1 não formado na migração");
@@ -253,7 +254,7 @@ for (const resident of legacyV5.residents as Record<string, unknown>[]) {
 }
 const migratedV6 = migrateWorld(legacyV5);
 assert.ok(migratedV6, "migração v5→v6 retornou nula");
-assert.equal(migratedV6.version, 43);
+assert.equal(migratedV6.version, 44);
 assert.equal(migratedV6.residents.length, migratedV5.residents.length);
 assert.ok(migratedV6.residents.every((r) => ["nenhum", "fundamental", "medio", "concluido"].includes(r.educationLevel) && r.educationDays >= 0));
 assert.ok(migratedV6.residents.slice(0, 12).every((r) => r.educationLevel === "concluido"), "adultos iniciais deveriam vir com estudos concluídos na migração");
@@ -264,7 +265,7 @@ legacyV6.version = 6;
 for (const resident of legacyV6.residents as Record<string, unknown>[]) delete resident.movedOutDay;
 const migratedV7 = migrateWorld(legacyV6);
 assert.ok(migratedV7, "migração v6→v7 retornou nula");
-assert.equal(migratedV7.version, 43);
+assert.equal(migratedV7.version, 44);
 assert.equal(migratedV7.residents.length, migratedV6.residents.length);
 assert.equal(migratedV7.seed, migratedV6.seed);
 assert.ok(migratedV7.residents.every((r) => r.movedOutDay === undefined), "save antigo não deveria nascer com saída de casa registrada");
@@ -280,7 +281,7 @@ for (const resident of legacyV7.residents as Record<string, unknown>[]) {
 }
 const migratedV8 = migrateWorld(legacyV7);
 assert.ok(migratedV8, "migração v7→v8 retornou nula");
-assert.equal(migratedV8.version, 43);
+assert.equal(migratedV8.version, 44);
 assert.equal(migratedV8.residents.length, migratedV7.residents.length);
 assert.equal(migratedV8.seed, migratedV7.seed);
 assert.ok(migratedV8.residents.every((r) =>
@@ -303,7 +304,7 @@ legacyV8.version = 8;
 for (const factory of legacyV8.factories as Record<string, unknown>[]) delete factory.requiredProfession;
 const migratedV9 = migrateWorld(legacyV8);
 assert.ok(migratedV9, "migração v8→v9 retornou nula");
-assert.equal(migratedV9.version, 43);
+assert.equal(migratedV9.version, 44);
 assert.equal(migratedV9.residents.length, migratedV8.residents.length);
 assert.equal(migratedV9.factories.length, migratedV8.factories.length);
 assert.ok(migratedV9.factories.every((f) => ["ajudante", "operador", "tecnico", "especialista"].includes(f.requiredProfession)));
@@ -728,7 +729,7 @@ legacyV9.version = 9;
 for (const resident of legacyV9.residents as Array<Record<string, unknown>>) delete resident.relationshipDay;
 const migratedV10 = migrateWorld(legacyV9);
 assert.ok(migratedV10, "migração v9→v10 retornou nula");
-assert.equal(migratedV10.version, 43);
+assert.equal(migratedV10.version, 44);
 assert.equal(migratedV10.residents.length, migratedV9.residents.length);
 assert.ok(
   migratedV10.residents.filter((r) => r.partnerId).every((r) => r.relationshipDay === migratedV10.day),
@@ -823,7 +824,7 @@ legacyV10.version = 10;
 for (const resident of legacyV10.residents as Array<Record<string, unknown>>) delete resident.outfit;
 const migratedV11 = migrateWorld(legacyV10);
 assert.ok(migratedV11, "migração v10→v11 retornou nula");
-assert.equal(migratedV11.version, 43);
+assert.equal(migratedV11.version, 44);
 assert.equal(migratedV11.residents.length, migratedV10.residents.length);
 assert.ok(migratedV11.residents.every((r) => r.outfit && r.outfit.generation === 0), "todo migrado ganha conjunto geração 0");
 assert.ok(
@@ -838,7 +839,7 @@ legacyV11.version = 11;
 delete legacyV11.terrain;
 const migratedV12 = migrateWorld(legacyV11);
 assert.ok(migratedV12, "migração v11→v12 retornou nula");
-assert.equal(migratedV12.version, 43);
+assert.equal(migratedV12.version, 44);
 assert.equal(migratedV12.seed, migratedV11.seed);
 assert.equal(migratedV12.residents.length, migratedV11.residents.length);
 assert.equal(migratedV12.terrain.seed, migratedV12.seed);
@@ -1228,7 +1229,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.ok(beachFlood >= 0, "ilha tem praia");
 
   // Mundo novo já nasce na v12 com o resumo da sua seed.
-  assert.equal(createWorld(555).version, 43);
+  assert.equal(createWorld(555).version, 44);
   assert.equal(createWorld(555).terrain.seed, 555);
 }
 
@@ -1262,7 +1263,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.equal(shadowsEnabledForQuality("medio"), true);
   assert.equal(shadowsEnabledForQuality("alto"), true);
   // Opção visual não entra no save: mundo novo continua v13 com os mesmos campos.
-  assert.equal(createWorld(999).version, 43);
+  assert.equal(createWorld(999).version, 44);
 }
 // Desempenho (v0.19.0): nota pura, desfechos de revisão, migração v12→v13 e
 // revisão trimestral na simulação (promoção, negociação, advertências, demissão).
@@ -1302,7 +1303,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   }
   const migratedV13 = migrateWorld(JSON.parse(JSON.stringify(legacyV12)));
   assert.ok(migratedV13, "save v12 migra para v13");
-  assert.equal(migratedV13.version, 43);
+  assert.equal(migratedV13.version, 44);
   assert.equal(migratedV13.residents.length, legacyV12.residents.length, "ninguém some na migração v13");
   assert.ok(migratedV13.residents.every((r) => r.performance >= 0 && r.performance <= 100 && r.performanceWarnings === 0 && r.workedDaysSinceReview === 0));
 
@@ -1391,7 +1392,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   }
   const migratedV14 = migrateWorld(JSON.parse(JSON.stringify(legacyV13)));
   assert.ok(migratedV14, "save v13 migra para v14");
-  assert.equal(migratedV14.version, 43);
+  assert.equal(migratedV14.version, 44);
   assert.equal(migratedV14.residents.length, legacyV13.residents.length, "ninguém some na migração v14");
   assert.ok(migratedV14.residents.every((r) => ["manha", "tarde", "noite"].includes(r.shift) && r.examAttempts === 0 && r.examCooldownUntilDay === 0 && r.lastExamScore === 0 && r.lastExamFactoryId === ""));
 
@@ -1463,7 +1464,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   delete (legacyV14 as Partial<typeof legacyV14>).houses;
   const migratedV15 = migrateWorld(JSON.parse(JSON.stringify(legacyV14)));
   assert.ok(migratedV15, "save v14 migra para v15");
-  assert.equal(migratedV15.version, 43, "migração leva o save à versão atual");
+  assert.equal(migratedV15.version, 44, "migração leva o save à versão atual");
   assert.equal(migratedV15.residents.length, legacyV14.residents.length, "ninguém some na migração v15");
   assert.deepEqual(migratedV15.houses.map((house) => house.id), cityLayout.houses.map((house) => house.id));
   assert.ok(migratedV15.houses.every((house) => house.condition >= 55 && house.condition <= 95 && house.renovations === 0));
@@ -1634,7 +1635,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   }
   const migratedV25 = migrateWorld(JSON.parse(JSON.stringify(legacyV24)));
   assert.ok(migratedV25, "save v24 migra para v25");
-  assert.equal(migratedV25.version, 43);
+  assert.equal(migratedV25.version, 44);
   assert.ok(
     migratedV25.houses.every((house) => house.renovationStartedDay === 0 && house.renovationProgress === 100),
     "save antigo começa sem reforma em andamento",
@@ -1765,7 +1766,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   }
   const migratedV26 = migrateWorld(JSON.parse(JSON.stringify(legacyV25)));
   assert.ok(migratedV26, "save v25 migra para v26");
-  assert.equal(migratedV26.version, 43);
+  assert.equal(migratedV26.version, 44);
   assert.ok(migratedV26.houses.every((house) => house.renovationBuilderId === null), "save antigo começa sem pedreiro");
   assert.ok(migratedV26.residents.every((resident) => resident.builderRenovations === 0), "save antigo começa sem reforma de pedreiro");
   migratedV26.houses[0].renovationBuilderId = migratedV26.residents[1].id;
@@ -1910,7 +1911,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   migJunior.higherDays = 0;
   const migratedV30 = migrateWorld(JSON.parse(JSON.stringify(legacyV29)));
   assert.ok(migratedV30, "save v29 migra para v30");
-  assert.equal(migratedV30.version, 43);
+  assert.equal(migratedV30.version, 44);
   assert.equal(migratedV30.residents[0].profession, "pedreiro", "3 reformas formalizam na migração");
   assert.equal(migratedV30.residents[1].profession, "tecnico", "diploma mantém precedência na migração");
   assert.equal(migratedV30.residents[2].profession, "operador", "2 reformas não formalizam");
@@ -1944,7 +1945,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   }
   const migratedV16 = migrateWorld(JSON.parse(JSON.stringify(legacyV15)));
   assert.ok(migratedV16, "save v15 migra para v16");
-  assert.equal(migratedV16.version, 43);
+  assert.equal(migratedV16.version, 44);
   assert.equal(migratedV16.residents.length, legacyV15.residents.length, "ninguém some na migração v16");
   assert.ok(migratedV16.houses.every((house) => house.rentArrears === 0 && house.rentPaidTotal === 0 && house.lastRentDay === migratedV16.day));
   migratedV16.houses[0].rentArrears = 175;
@@ -2032,7 +2033,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   for (const house of legacyV16.houses) delete (house as Partial<typeof house>).ownerId;
   const migratedV17 = migrateWorld(JSON.parse(JSON.stringify(legacyV16)));
   assert.ok(migratedV17, "save v16 migra para v17");
-  assert.equal(migratedV17.version, 43, "migração leva o save à versão atual");
+  assert.equal(migratedV17.version, 44, "migração leva o save à versão atual");
   assert.equal(migratedV17.residents.length, legacyV16.residents.length, "ninguém some na migração v17");
   assert.ok(migratedV17.houses.every((house) => house.ownerId === null && house.boughtDay === 0 && house.purchaseTotal === 0), "save antigo segue alugado");
   const donor = migratedV17.residents.find((resident) => resident.ageYears >= 18);
@@ -2160,7 +2161,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   }
   const migratedV28 = migrateWorld(JSON.parse(JSON.stringify(legacyV27)));
   assert.ok(migratedV28, "save v27 migra para v28");
-  assert.equal(migratedV28.version, 43);
+  assert.equal(migratedV28.version, 44);
   assert.ok(migratedV28.houses.every((house) => house.financedTotal === 0 && house.installmentsLeft === 0 && house.monthlyInstallment === 0 && house.financedDay === 0 && house.financingArrears === 0), "save antigo segue sem financiamento");
   assert.equal(migratedV28.residents.length, legacyV27.residents.length, "ninguém some na migração v28");
   const donor = migratedV28.residents.find((resident) => resident.ageYears >= 18);
@@ -2353,7 +2354,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   }
   const migratedV29 = migrateWorld(JSON.parse(JSON.stringify(legacyV28)));
   assert.ok(migratedV29, "save v28 migra para v29");
-  assert.equal(migratedV29.version, 43);
+  assert.equal(migratedV29.version, 44);
   assert.ok(migratedV29.residents.every((resident) => resident.housesSold === 0 && resident.saleTotal === 0 && resident.lastSaleDay === 0), "save antigo segue sem venda registrada");
   assert.equal(migratedV29.residents.length, legacyV28.residents.length, "ninguém some na migração v29");
   const seller = migratedV29.residents.find((resident) => resident.ageYears >= 18);
@@ -2538,7 +2539,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   legacyV17.houses.push(createBuiltHouseRecord("casa-7", 33, 6100));
   const migratedV18 = migrateWorld(JSON.parse(JSON.stringify(legacyV17)));
   assert.ok(migratedV18, "save v17 migra para v18");
-  assert.equal(migratedV18.version, 43);
+  assert.equal(migratedV18.version, 44);
   assert.equal(migratedV18.residents.length, legacyV17.residents.length, "ninguém some na migração v18");
   assert.ok(migratedV18.houses.slice(0, 6).every((house) => house.builtDay === 0 && house.constructionCost === 0), "casas originais seguem sem obra registrada");
   const keptBuilt = migratedV18.houses.find((house) => house.id === "casa-7");
@@ -2568,7 +2569,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   legacyV18.houses.push(createUnderConstructionHouseRecord("casa-8", 50, 6200));
   const migratedV19 = migrateWorld(JSON.parse(JSON.stringify(legacyV18)));
   assert.ok(migratedV19, "save v18 migra para v19");
-  assert.equal(migratedV19.version, 43);
+  assert.equal(migratedV19.version, 44);
   assert.ok(migratedV19.houses.slice(0, 6).every((house) => house.constructionProgress === 100 && house.constructionStartedDay === 0), "casas antigas seguem prontas após a migração v19");
   const keptSite = migratedV19.houses.find((house) => house.id === "casa-8");
   assert.ok(keptSite, "obra em andamento guardada é preservada na migração");
@@ -2753,7 +2754,7 @@ console.log(JSON.stringify({
   legacyV19.houses.push(createUnderConstructionHouseRecord(buildingLot.id, 50, 34000, buildingLot.floors));
   const migratedV20 = migrateWorld(JSON.parse(JSON.stringify(legacyV19)));
   assert.ok(migratedV20, "save v19 migra para v20");
-  assert.equal(migratedV20.version, 43);
+  assert.equal(migratedV20.version, 44);
   assert.ok(migratedV20.houses.slice(0, 6).every((house) => house.floors === 1), "casas antigas seguem com 1 andar");
   const keptBuilding = migratedV20.houses.find((house) => house.id === buildingLot.id);
   assert.ok(keptBuilding, "prédio em obra guardado é preservado na migração");
@@ -2916,7 +2917,7 @@ console.log(JSON.stringify({
   legacyV20.houses.push(vilaRecord);
   const migratedV21 = migrateWorld(JSON.parse(JSON.stringify(legacyV20)));
   assert.ok(migratedV21, "save v20 migra para v21");
-  assert.equal(migratedV21.version, 43);
+  assert.equal(migratedV21.version, 44);
   assert.ok(migratedV21.houses.slice(0, 6).every((house) => house.kind === "house"), "casas antigas seguem casas");
   const keptVila = migratedV21.houses.find((house) => house.id === "vila-1a");
   assert.ok(keptVila, "casinha de vila em obra guardada é preservada na migração");
@@ -3058,7 +3059,7 @@ console.log(JSON.stringify({
   legacyV21.houses.push(condoRecord);
   const migratedV22 = migrateWorld(JSON.parse(JSON.stringify(legacyV21)));
   assert.ok(migratedV22, "save v21 migra para v22");
-  assert.equal(migratedV22.version, 43);
+  assert.equal(migratedV22.version, 44);
   assert.ok(migratedV22.houses.slice(0, 6).every((house) => house.condoArrears === 0 && house.condoFeePaidTotal === 0), "casas antigas começam sem taxa de condomínio");
   const keptCondo = migratedV22.houses.find((house) => house.id === "cond-1a");
   assert.ok(keptCondo, "unidade de condomínio em obra guardada é preservada na migração");
@@ -3242,7 +3243,7 @@ console.log(JSON.stringify({
   legacyV23.houses.push(vila1Record, condo1Record);
   const migratedV24 = migrateWorld(JSON.parse(JSON.stringify(legacyV23)));
   assert.ok(migratedV24, "save v23 migra para v24");
-  assert.equal(migratedV24.version, 43);
+  assert.equal(migratedV24.version, 44);
   assert.ok(migratedV24.houses.some((house) => house.id === "vila-1a" && house.kind === "village"), "casinha da vila-1 guardada é preservada na migração");
   assert.ok(migratedV24.houses.some((house) => house.id === "cond-1a" && house.kind === "condominium"), "unidade do cond-1 guardada é preservada na migração");
   assert.equal(migratedV24.residents.length, legacyV23.residents.length, "migração não apaga ninguém");
@@ -3404,7 +3405,7 @@ console.log(JSON.stringify({
   legacyV26.houses.push(vila2Record, condo2Record);
   const migratedV27 = migrateWorld(JSON.parse(JSON.stringify(legacyV26)));
   assert.ok(migratedV27, "save v26 migra para v27");
-  assert.equal(migratedV27.version, 43);
+  assert.equal(migratedV27.version, 44);
   assert.ok(migratedV27.houses.some((house) => house.id === "vila-2a" && house.kind === "village"), "casinha da vila-2 guardada é preservada na migração");
   assert.ok(migratedV27.houses.some((house) => house.id === "cond-2a" && house.kind === "condominium"), "unidade do cond-2 guardada é preservada na migração");
   assert.equal(migratedV27.residents.length, legacyV26.residents.length, "migração não apaga ninguém");
@@ -3562,7 +3563,7 @@ delete legacyTerrain.lakeZ;
 delete legacyTerrain.secondaryIsland;
 const migratedV23 = migrateWorld(JSON.parse(JSON.stringify(legacyV22)));
 assert.ok(migratedV23, "save v22 migra para v23");
-assert.equal(migratedV23.version, 43);
+assert.equal(migratedV23.version, 44);
 assert.ok(migratedV23.terrain.riverKm > 5, "migração regenera o rio no resumo");
 assert.ok(migratedV23.terrain.lakeKm2 > 0.5, "migração regenera o lago no resumo");
 assert.equal(migratedV23.terrain.secondaryIsland.name, SECONDARY_ISLAND_NAME, "migração regenera a segunda ilha no resumo");
@@ -3639,7 +3640,7 @@ assert.equal(migratedV23.houses.length, legacyV22.houses.length, "migração nã
   }
   const migratedV31 = migrateWorld(JSON.parse(JSON.stringify(legacyV30)));
   assert.ok(migratedV31, "save v30 migra para v31");
-  assert.equal(migratedV31.version, 43);
+  assert.equal(migratedV31.version, 44);
   assert.ok(migratedV31.residents.every((resident) => resident.rentalIncomeTotal === 0), "save antigo segue sem renda de aluguel");
   assert.equal(migratedV31.residents.length, legacyV30.residents.length, "ninguém some na migração v31");
   const landlord = migratedV31.residents.find((resident) => resident.ageYears >= 18);
@@ -4205,11 +4206,16 @@ assert.equal(specializationForIsland({ ...testIsland, buildablePercent: 70 }, 0)
 assert.equal(secondCityNameFor(20261211), secondCityNameFor(20261211), "nome determinístico pela seed");
 assert.ok(["Porto das Gaivotas", "Vila Maré Alta", "Porto do Farol", "Vila da Gaivota"].includes(secondCityNameFor(20261211)));
 // Fundação: 1 ano, 18 vivos, sem vaga, ainda sem segunda cidade.
-assert.equal(secondCityDueToday({ day: 364, alivePopulation: 30, hasVacancy: false, hasSecondCity: false }), false, "antes de 1 ano não funda");
-assert.equal(secondCityDueToday({ day: 365, alivePopulation: 17, hasVacancy: false, hasSecondCity: false }), false, "17 moradores não fundam");
-assert.equal(secondCityDueToday({ day: 365, alivePopulation: 18, hasVacancy: true, hasSecondCity: false }), false, "com vaga não funda");
-assert.equal(secondCityDueToday({ day: 365, alivePopulation: 18, hasVacancy: false, hasSecondCity: true }), false, "já fundada não funda de novo");
-assert.equal(secondCityDueToday({ day: 365, alivePopulation: 18, hasVacancy: false, hasSecondCity: false }), true);
+assert.equal(SECOND_CITY_OCCUPANCY_THRESHOLD, 0.85, "limiar de ocupação é 85%");
+assert.equal(SECOND_CITY_PRESSURE_DAYS, 30, "pressão sustentada é de 30 dias");
+assert.equal(housingOccupancyRatioFor(18, 0), 0, "sem capacidade não há ocupação");
+assert.equal(housingOccupancyRatioFor(17, 20), 0.85, "17 de 20 vagas é 85%");
+assert.equal(secondCityDueToday({ day: 364, alivePopulation: 30, occupancyRatio: 1, pressureDays: 30, hasSecondCity: false }), false, "antes de 1 ano não funda");
+assert.equal(secondCityDueToday({ day: 365, alivePopulation: 17, occupancyRatio: 1, pressureDays: 30, hasSecondCity: false }), false, "17 moradores não fundam");
+assert.equal(secondCityDueToday({ day: 365, alivePopulation: 18, occupancyRatio: 0.84, pressureDays: 30, hasSecondCity: false }), false, "abaixo de 85% não funda");
+assert.equal(secondCityDueToday({ day: 365, alivePopulation: 18, occupancyRatio: 0.85, pressureDays: 29, hasSecondCity: false }), false, "29 dias de aperto não fundam");
+assert.equal(secondCityDueToday({ day: 365, alivePopulation: 18, occupancyRatio: 0.85, pressureDays: 30, hasSecondCity: true }), false, "já fundada não funda de novo");
+assert.equal(secondCityDueToday({ day: 365, alivePopulation: 18, occupancyRatio: 0.85, pressureDays: 30, hasSecondCity: false }), true);
 // Vaga: capacidade 5 por casa; 5 moradores lotam, 4 deixam vaga.
 const vacancyResidents = Array.from({ length: 5 }, (_, i) => ({ alive: true, homeId: "casa-1", id: `resident-${i + 1}` }));
 assert.equal(hasHousingVacancy(vacancyResidents, [{ id: "casa-1", capacity: 5 }]), false, "casa cheia não tem vaga");
@@ -4254,7 +4260,7 @@ legacyV31.version = 31;
 delete legacyV31.secondCity;
 const migratedV32 = migrateWorld(legacyV31);
 assert.ok(migratedV32, "save v31 migra para v32");
-assert.equal(migratedV32.version, 43);
+assert.equal(migratedV32.version, 44);
 assert.equal(migratedV32.secondCity, undefined, "mundo antigo começa sem segunda cidade");
 assert.ok(migratedV32.residents.every((resident) => resident.migratedTo === undefined));
 const withCity = JSON.parse(JSON.stringify(migratedV32)) as Record<string, unknown>;
@@ -4276,6 +4282,7 @@ assert.equal(migrateWorld(invalidCity)?.secondCity, undefined, "registro inváli
 const foundingWorld = createWorld();
 foundingWorld.day = SECOND_CITY_MIN_DAY;
 foundingWorld.houses = foundingWorld.houses.slice(0, 3);
+foundingWorld.secondCityPressureDays = SECOND_CITY_PRESSURE_DAYS - 1;
 const foundingHouseIds = foundingWorld.houses.map((house) => house.id);
 for (const resident of foundingWorld.residents) {
   resident.ageYears = 25;
@@ -4396,7 +4403,7 @@ legacyV34.secondCity = {
 };
 const migratedV35 = migrateWorld(legacyV34);
 assert.ok(migratedV35, "save v34 migra para v35");
-assert.equal(migratedV35.version, 43);
+assert.equal(migratedV35.version, 44);
 assert.equal(migratedV35.secondCity?.births, 0, "save antigo ganha 0 nascimentos");
 assert.equal(migratedV35.secondCity?.marketDay, undefined, "save antigo sem mercado");
 assert.equal(migratedV35.secondCity?.schoolDay, undefined, "save antigo sem escolinha");
@@ -4627,6 +4634,7 @@ for (let i = 0; i < 6; i += 1) {
 govFoundingWorld.residents.forEach((resident, index) => {
   resident.homeId = govFoundingHouseIds[index % govFoundingHouseIds.length];
 });
+govFoundingWorld.secondCityPressureDays = SECOND_CITY_PRESSURE_DAYS - 1;
 advanceSecondCity(govFoundingWorld, () => {});
 assert.ok(govFoundingWorld.secondCity, "segunda cidade fundada com governo");
 assert.equal(govFoundingWorld.secondCity!.mayorName, govFoundingWorld.secondCity!.founders[0], "1º fundador é o prefeito");
@@ -4689,7 +4697,7 @@ advanceSecondCityGovernment(govNoCityWorld, (message) => govNoCityLog.push(messa
 assert.equal(govNoCityWorld.secondCity, undefined);
 assert.equal(govNoCityLog.length, 0);
 // O mundo novo está na v37.
-assert.equal(createWorld().version, 43);
+assert.equal(createWorld().version, 44);
 
 // Comércio entre cidades (Fase 7, RF-27; v0.44.0).
 
@@ -4781,7 +4789,7 @@ withTrade.trade = {
 };
 const migratedV33 = migrateWorld(withTrade);
 assert.ok(migratedV33);
-assert.equal(migratedV33.version, 43);
+assert.equal(migratedV33.version, 44);
 assert.equal(migratedV33.trade?.shipmentsCompleted, 2, "comércio guardado é preservado");
 const invalidTrade = JSON.parse(JSON.stringify(migratedV32)) as Record<string, unknown>;
 invalidTrade.trade = { lastDepartureDay: -1, shipmentsCompleted: "muitas" };
@@ -5085,7 +5093,7 @@ const withArrival = JSON.parse(JSON.stringify(migratedV33)) as Record<string, un
 (withArrival.trade as Record<string, unknown>).lastArrivalDay = 408;
 const migratedV36 = migrateWorld(withArrival);
 assert.ok(migratedV36);
-assert.equal(migratedV36.version, 43);
+assert.equal(migratedV36.version, 44);
 assert.equal(migratedV36.trade?.lastArrivalDay, 408, "chegada guardada é preservada");
 const dirtyArrival = JSON.parse(JSON.stringify(migratedV33)) as Record<string, unknown>;
 (dirtyArrival.trade as Record<string, unknown>).lastArrivalDay = "ontem";
@@ -5143,7 +5151,7 @@ legacyV37.secondCity = {
 };
 const migratedV38 = migrateWorld(legacyV37);
 assert.ok(migratedV38, "save v37 migra para v38");
-assert.equal(migratedV38.version, 43);
+assert.equal(migratedV38.version, 44);
 assert.deepEqual(migratedV38.secondCity?.tradeDemand, {}, "save antigo começa sem demanda");
 assert.equal(migratedV38.secondCity?.specializationSinceDay, 400, "especialização vale desde a fundação");
 assert.equal(migratedV38.secondCity?.specializationChanges, 0, "nenhuma mudança no save antigo");
@@ -5244,7 +5252,7 @@ legacyV38.secondCity = {
 };
 const migratedV39 = migrateWorld(legacyV38);
 assert.ok(migratedV39, "save v38 migra para v39");
-assert.equal(migratedV39.version, 43);
+assert.equal(migratedV39.version, 44);
 assert.equal(migratedV39.secondCity?.lastSpecializationVote, undefined, "save antigo começa sem voto do conselho");
 assert.equal(migratedV39.secondCity?.specializationTransitionCostTotal, 0, "save antigo começa sem gasto de transição");
 const withVote = JSON.parse(JSON.stringify(migratedV39)) as Record<string, unknown>;

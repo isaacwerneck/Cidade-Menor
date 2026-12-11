@@ -33,7 +33,7 @@ import { generateTerrain, isValidTerrainSummary, terrainAt, terrainSummaryForSee
 import {
   accumulateTradeDemand, canAffordSettlementWork, canAffordSpecializationTransition,
   electionDueToday,
-  hasHousingVacancy, hasSettlementMarket, hasSettlementService,
+  hasHousingVacancy, hasSettlementMarket, hasSettlementService, housingOccupancyRatioFor,
   hasSettlementSchool, housesForPopulation, mayorForTerm, monthlyTaxFor,
   monthlyUpkeepFor, migrantAgeFor, migrantMoneyFor, migrantProfessionFor,
   migrationInBoostDueToday, migrationInDueToday, migrationInFestivalBoostDueToday, migrationOutDueToday, nextSettlementWorkFor, pickFounders,
@@ -46,7 +46,7 @@ import {
   shouldChangeSpecialization, specializationDecisionFor,
   specializationForIsland, specializationReviewDueToday,
   specializationTransitionCompleteToday, specializationTransitionCostFor, specializationTransitionDurationFor, specializationVoteSummaryFor, totalTradeDemandFor,
-  SECOND_CITY_FOUNDERS_MIN, SPECIALIZATION_MIN_DEMAND,
+  SECOND_CITY_FOUNDERS_MIN, SECOND_CITY_OCCUPANCY_THRESHOLD, SECOND_CITY_PRESSURE_DAYS, SPECIALIZATION_MIN_DEMAND,
   SPECIALIZATION_TRANSITION_BASE_COST,
   SECOND_CITY_SPECIALIZATION_LABELS,
   type SettlementServiceId, type SettlementWorkId,
@@ -97,7 +97,7 @@ const NEWBORN_COLORS = [0xff8fab, 0x64b5f6, 0xffb74d, 0x81c784, 0xba68c8, 0x4db6
 export function createWorld(seed = 20261211): WorldState {
   const terrain = terrainSummaryForSeed(seed);
   return {
-    version: 43,
+    version: 44,
     mode: "observer",
     seed,
     layoutVersion: 2,
@@ -116,6 +116,8 @@ export function createWorld(seed = 20261211): WorldState {
     houses: cityLayout.houses.map((house) => createHouseRecord(house.id, 1)),
     // v32 (Fase 7): segunda cidade ainda não fundada neste mundo novo.
     secondCity: undefined,
+    // v44 (Fase 7): pressão de fundação zerada — nenhum dia de aperto ainda.
+    secondCityPressureDays: 0,
     // v33 (Fase 7): comércio ainda não começou — o primeiro barco parte
     // uma semana depois da fundação da segunda cidade.
     trade: undefined,
@@ -385,11 +387,17 @@ export function migrateWorld(raw: unknown): WorldState | null {
   const date = dateFromAbsoluteDay(day);
   const world: WorldState = {
     ...(parsed as WorldState),
-    version: 43,
+    version: 44,
     // v32 (Fase 7): segunda cidade guardada é preservada quando válida;
     // save antigo ou registro inválido começa sem segunda cidade (a
     // fundação acontece pela demanda, nunca por desbloqueio).
     secondCity: normalizeSecondCity(parsed.secondCity),
+    // v44 (Fase 7): contador de pressão de fundação — save antigo começa
+    // zerado (nenhum dia de aperto acumulado); valor inválido ou negativo
+    // é descartado sem rejeitar o resto do mundo.
+    secondCityPressureDays: typeof parsed.secondCityPressureDays === "number"
+      && Number.isFinite(parsed.secondCityPressureDays) && parsed.secondCityPressureDays >= 0
+      ? Math.floor(parsed.secondCityPressureDays) : 0,
     // v33 (Fase 7): comércio guardado é preservado quando válido; save
     // antigo ou registro inválido recomeça sem barco em trânsito (a carga
     // já retirada do estoque não volta — o registro inválido é descartado
@@ -1719,11 +1727,23 @@ export function advanceSecondCity(world: WorldState, log: (message: string) => v
   const capacities = builtHouses.map((house) => ({ id: house.id, capacity: houseCapacityFor(house) }));
 
   if (!world.secondCity) {
-    const hasVacancy = hasHousingVacancy(alive, capacities);
+    // Pressão de fundação (v0.65.0, Fase 7): a ocupação das moradias
+    // construídas conta os dias de aperto — 1 por dia com ≥85% das vagas
+    // ocupadas, zero quando a cidade respira (nova casa pronta, morte ou
+    // saída). A fundação só dispara depois de 30 dias seguidos de aperto,
+    // então um pico de um dia não funda nada e a construção ainda alivia
+    // a pressão antes do gatilho quando consegue acompanhar a demanda.
+    const totalCapacity = capacities.reduce((sum, house) => sum + house.capacity, 0);
+    const occupancyRatio = housingOccupancyRatioFor(alive.length, totalCapacity);
+    const pressureDays = occupancyRatio >= SECOND_CITY_OCCUPANCY_THRESHOLD
+      ? (world.secondCityPressureDays ?? 0) + 1
+      : 0;
+    world.secondCityPressureDays = pressureDays;
     if (!secondCityDueToday({
       day: world.day,
       alivePopulation: alive.length,
-      hasVacancy,
+      occupancyRatio,
+      pressureDays,
       hasSecondCity: false,
     })) return;
     const founderIds = pickFounders(alive);
