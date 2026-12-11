@@ -19,12 +19,12 @@ function createFactory(factory: FactoryLayout) {
   group.name = factory.id;
   group.userData.factory = factory;
 
-  const building = box(4.6, 2.5, 3.5, factory.color);
+  const building = box(4.1, 2.3, 3.1, factory.color);
   building.userData.factory = factory;
   group.add(building);
-  group.add(box(5, 0.35, 3.9, 0x34495e, 0, 2.65, 0));
+  group.add(box(4.45, 0.32, 3.45, 0x34495e, 0, 2.45, 0));
   group.add(box(0.65, 2.9, 0.65, 0xbdc3c7, -1.5, 3.55, -0.9));
-  const doorZ = factory.z < 0 ? 1.78 : -1.78;
+  const doorZ = factory.z < 0 ? 1.58 : -1.58;
   group.add(box(1.15, 1.6, 0.12, 0x2c3e50, 0, 0.8, doorZ));
   for (const x of [-1.5, 1.5]) group.add(box(0.85, 0.7, 0.1, 0xbfefff, x, 1.6, doorZ));
   const label = createLabel(factory.name, .82);
@@ -36,9 +36,9 @@ function createFactory(factory: FactoryLayout) {
 function createHouse(house: HouseLayout, index = 0) {
   const group = new THREE.Group();
   group.position.set(house.x, 0, house.z);
-  const width = 1.55 + (index % 3) * 0.45;
-  const depth = 1.45 + (index % 2) * 0.45;
-  const height = 1.25 + (index % 4) * 0.22;
+  const width = 2.05 + (index % 3) * 0.5;
+  const depth = 1.9 + (index % 2) * 0.5;
+  const height = 1.55 + (index % 4) * 0.25;
   const wallColors = [0xf5e6ca, 0xdfe8f5, 0xf2d5c4, 0xdce8d0, 0xf5e0e6, 0xe8ddc8];
   const roofColors = [0xc0392b, 0x7d4a2d, 0x455a64, 0x8e44ad, 0x2e7d6b, 0xb9770e];
   group.add(box(width, height, depth, wallColors[index % wallColors.length]));
@@ -73,7 +73,7 @@ function createResource(kind: ResourceKind, radius: number) {
 export function createCity(procedural?: ProceduralWorld) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x9fd8ef);
-  scene.fog = new THREE.Fog(0x9fd8ef, 38, 76);
+  scene.fog = new THREE.Fog(0x9fd8ef, 60, 120);
   scene.add(new THREE.HemisphereLight(0xffffff, 0x5d8a4a, 2.4));
   const sun = new THREE.DirectionalLight(0xffffff, 3);
   sun.position.set(14, 22, 10);
@@ -84,8 +84,8 @@ export function createCity(procedural?: ProceduralWorld) {
   scene.add(box(cityLayout.width, 0.25, cityLayout.depth, 0x77b255, 0, -0.13, 0));
   scene.add(box(cityLayout.width, 0.06, 2.3, 0x3d454d, 0, 0.03, 0));
   scene.add(box(2.3, 0.06, cityLayout.depth, 0x3d454d, 0, 0.035, 0));
-  for (let x = -13; x <= 13; x += 2) scene.add(box(0.9, 0.08, 0.14, 0xffffff, x, 0.08, 0));
-  for (let z = -9; z <= 9; z += 2) scene.add(box(0.14, 0.08, 0.9, 0xffffff, 0, 0.085, z));
+  for (let x = -24; x <= 24; x += 2.4) scene.add(box(0.9, 0.08, 0.14, 0xffffff, x, 0.08, 0));
+  for (let z = -17; z <= 17; z += 2.4) scene.add(box(0.14, 0.08, 0.9, 0xffffff, 0, 0.085, z));
 
   // Praça onde moradores relaxam e socializam.
   const plaza = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.5, .12, 36), material(0xd7c7a5));
@@ -106,7 +106,7 @@ export function createCity(procedural?: ProceduralWorld) {
 
   if (procedural) {
     for (const lot of procedural.emptyLots) {
-      const marker = box(lot.width, 0.045, lot.depth, 0xd7c7a5, lot.x, 0.025, lot.z);
+      const marker = box(lot.width, 0.045, lot.depth, 0xcbbf9f, lot.x, 0.025, lot.z);
       marker.castShadow = false;
       scene.add(marker);
     }

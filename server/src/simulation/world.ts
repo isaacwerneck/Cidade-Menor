@@ -6,6 +6,7 @@ import { createResidents, tickResidents } from "../agents/residents";
 import { createFactories, tickFactories } from "../factories/factories";
 import { tickMarket } from "../economy/market";
 import { generateProceduralWorld } from "../../../shared/procedural";
+import { cityLayout, houseDoor } from "../../../shared/layout";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const savePath = resolve(currentDir, "../../../data/world.json");
@@ -21,6 +22,7 @@ export function createWorld(seed = 20261211): WorldState {
     version: 3,
     mode: "observer",
     seed,
+    layoutVersion: 2,
     procedural: generateProceduralWorld(seed),
     tick: 0,
     day: 1,
@@ -40,6 +42,18 @@ export function loadWorld(): WorldState {
     const parsed = JSON.parse(readFileSync(savePath, "utf8")) as WorldState;
     if (parsed.version !== 3 || !Array.isArray(parsed.residents) || !Array.isArray(parsed.factories)) {
       return createWorld();
+    }
+    if (parsed.layoutVersion !== 2) {
+      parsed.layoutVersion = 2;
+      parsed.procedural = generateProceduralWorld(parsed.seed);
+      for (const resident of parsed.residents) {
+        const house = cityLayout.houses.find((item) => item.id === resident.homeId) ?? cityLayout.houses[0];
+        resident.position = houseDoor(house);
+        resident.path = [];
+        resident.location = "city";
+        resident.state = "idle";
+        resident.destination = undefined;
+      }
     }
     return parsed;
   } catch {

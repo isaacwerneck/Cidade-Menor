@@ -162,7 +162,7 @@ function chooseAction(world: WorldState, resident: Resident, log: (message: stri
       startWalking(resident, "social", { x: cityLayout.plaza.x + (Math.random() * 2.4 - 1.2), z: cityLayout.plaza.z }, "quero conversar com alguém");
       break;
     default:
-      startWalking(resident, "wander", { x: Math.random() * 22 - 11, z: Math.random() < .5 ? -1.4 : 1.4 }, "dando uma volta");
+      startWalking(resident, "wander", { x: Math.random() * 42 - 21, z: Math.random() < .5 ? -1.4 : 1.4 }, "dando uma volta");
   }
   resident.nextDecisionTick = world.tick + 360 + Math.floor(Math.random() * 280);
 }
@@ -225,7 +225,7 @@ function moveResident(world: WorldState, resident: Resident, log: (message: stri
   const dx = target.x - resident.position.x;
   const dz = target.z - resident.position.z;
   const distance = Math.hypot(dx, dz);
-  const speed = .0425;
+  const speed = .2;
   if (distance <= speed) {
     resident.position = { ...target };
     resident.path.shift();

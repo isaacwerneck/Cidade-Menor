@@ -19,7 +19,7 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 
 const camera = new THREE.OrthographicCamera(-16, 16, 10, -10, 0.1, 120);
-camera.position.set(19, 21, 19);
+camera.position.set(30, 34, 30);
 camera.lookAt(0, 0, 0);
 
 let cityScene = createCity();
@@ -174,7 +174,7 @@ function syncWorld(nextWorld: WorldState) {
   const hour = world.minuteOfDay / 60;
   const daylight = hour > 6 && hour < 18.5;
   cityScene.background = new THREE.Color(daylight ? 0x9fd8ef : 0x27324d);
-  cityScene.fog = new THREE.Fog(daylight ? 0x9fd8ef : 0x27324d, 38, 76);
+  cityScene.fog = new THREE.Fog(daylight ? 0x9fd8ef : 0x27324d, 60, 120);
 
   for (const resident of world.residents) {
     const cityVisual = ensureWorker(cityWorkers, resident, cityScene);
@@ -221,7 +221,7 @@ function resize() {
   const height = window.innerHeight;
   renderer.setSize(width, height, false);
   const aspect = width / height;
-  const viewSize = width < 700 ? 15.5 : 11.5;
+  const viewSize = width < 700 ? 22 : 18.5;
   camera.left = -viewSize * aspect;
   camera.right = viewSize * aspect;
   camera.top = viewSize;

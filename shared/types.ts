@@ -84,6 +84,7 @@ export interface WorldState {
   version: 3;
   mode: "observer";
   seed: number;
+  layoutVersion?: number;
   procedural: ProceduralWorld;
   tick: number;
   day: number;
