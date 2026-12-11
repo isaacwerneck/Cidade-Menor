@@ -2,7 +2,7 @@
 
 Projeto de simulação de cidade autônoma.
 
-Cidade 3D persistente em JavaScript/TypeScript: seis fábricas interdependentes, moradores autônomos com personalidade, necessidades, felicidade, casas, sono, praça e possibilidade de matar trabalho.
+Metaverso observável e persistente em JavaScript/TypeScript. Sem gamificação: Isaac assiste pessoas autônomas vivendo, trabalhando e transformando um mundo procedural. Requisitos completos em `docs/REQUISITOS.md`.
 
 ## Deixar ligado no PC com atualização automática
 
@@ -42,7 +42,8 @@ Um comando sobe três coisas:
 - Moradores têm nome, barra de felicidade, casa, emprego, personalidade, energia, fome, diversão e vida social.
 - Alguns moradores preguiçosos podem matar o trabalho, principalmente cansados ou infelizes.
 - Fábricas compram insumos umas das outras, produzem por receitas e vendem produtos finais.
-- Objetivos desbloqueiam refinador rápido, nova máquina, treinamento e expansão do lote.
+- Mundo procedural com seed, recursos naturais, lotes vazios e casas de tamanhos/cores diferentes.
+- Tempo: 1× = 1 minuto simulado por segundo real; velocidades 1×, 2×, 4× e 6×.
 - Botões no HUD pausam, mudam a velocidade e reiniciam o mundo.
 
 ## Um monitor só
@@ -66,8 +67,9 @@ server/src/agents/residents.ts       Utility AI, necessidades e ações
 server/src/factories/factories.ts    receitas, máquinas e produção
 server/src/economy/market.ts         preços, compra e venda
 server/src/simulation/world.ts       relógio, tick, save e orquestração
-server/src/simulation/objectives.ts  objetivos e desbloqueios
-docs/SIMULADOR-CIDADE.md            desenho e fases do simulador completo
+shared/procedural.ts                 mundo procedural determinístico por seed
+docs/REQUISITOS.md                  requisitos funcionais/não funcionais do metaverso
+docs/SIMULADOR-CIDADE.md            desenho inicial e fases
 docs/IDEIAS.md                       ideias futuras
 docs/BACKLOG.md                      próximos passos
 ```

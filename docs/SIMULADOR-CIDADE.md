@@ -1,6 +1,6 @@
 # Cidade Menor — desenho do simulador de cidade
 
-Status: proposta para revisão do Isaac. Nada deste documento deve ser implementado de uma vez. Cada fase passa por desenho, revisão, teste de simulação, conferência visual e balanceamento antes da próxima.
+Status: desenho substituído como fonte principal por `docs/REQUISITOS.md`. Isaac decidiu remover gamificação: é um metaverso observável, sem objetivo/recompensa/desbloqueio. Cada fase passa por desenho, revisão, teste de simulação, conferência visual e balanceamento antes da próxima.
 
 ## 1. Fantasia central
 

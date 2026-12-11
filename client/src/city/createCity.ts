@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { cityLayout, type FactoryLayout, type HouseLayout } from "../../../shared/layout";
+import type { ProceduralWorld, ResourceKind } from "../../../shared/procedural";
 import { createLabel } from "../ui/label";
 
 const material = (color: number) => new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
@@ -32,20 +33,44 @@ function createFactory(factory: FactoryLayout) {
   return group;
 }
 
-function createHouse(house: HouseLayout) {
+function createHouse(house: HouseLayout, index = 0) {
   const group = new THREE.Group();
   group.position.set(house.x, 0, house.z);
-  group.add(box(1.9, 1.4, 1.7, 0xf5e6ca));
-  const roof = new THREE.Mesh(new THREE.ConeGeometry(1.65, 0.95, 4), material(0xc0392b));
-  roof.position.y = 1.88;
+  const width = 1.55 + (index % 3) * 0.45;
+  const depth = 1.45 + (index % 2) * 0.45;
+  const height = 1.25 + (index % 4) * 0.22;
+  const wallColors = [0xf5e6ca, 0xdfe8f5, 0xf2d5c4, 0xdce8d0, 0xf5e0e6, 0xe8ddc8];
+  const roofColors = [0xc0392b, 0x7d4a2d, 0x455a64, 0x8e44ad, 0x2e7d6b, 0xb9770e];
+  group.add(box(width, height, depth, wallColors[index % wallColors.length]));
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(width, depth) * 0.78, 0.95, 4), material(roofColors[index % roofColors.length]));
+  roof.position.y = height + 0.48;
   roof.rotation.y = Math.PI / 4;
   roof.castShadow = true;
   group.add(roof);
-  group.add(box(0.45, 0.85, 0.08, 0x6d4c41, 0, 0.43, -0.88));
+  group.add(box(0.45, 0.85, 0.08, 0x6d4c41, 0, 0.43, -depth / 2 - 0.03));
   return group;
 }
 
-export function createCity() {
+function createResource(kind: ResourceKind, radius: number) {
+  const group = new THREE.Group();
+  if (kind === "wood") {
+    group.add(box(0.22, 0.8, 0.22, 0x795548, 0, 0.4, 0));
+    const leaves = new THREE.Mesh(new THREE.ConeGeometry(radius, 1.7, 8), material(0x2e7d32));
+    leaves.position.y = 1.55; leaves.castShadow = true; group.add(leaves);
+  } else if (kind === "water") {
+    const pond = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 0.08, 24), material(0x4fc3f7));
+    pond.position.y = 0.05; pond.receiveShadow = true; group.add(pond);
+  } else if (kind === "fertile") {
+    group.add(box(radius * 1.7, 0.08, radius * 1.3, 0x9ccc65, 0, 0.05, 0));
+  } else {
+    const colors = { stone: 0x90a4ae, ore: 0xb87333, coal: 0x263238 } as const;
+    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(radius * 0.72), material(colors[kind]));
+    rock.position.y = radius * 0.45; rock.castShadow = true; group.add(rock);
+  }
+  return group;
+}
+
+export function createCity(procedural?: ProceduralWorld) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x9fd8ef);
   scene.fog = new THREE.Fog(0x9fd8ef, 38, 76);
@@ -76,30 +101,20 @@ export function createCity() {
   scene.add(plazaLabel);
 
   for (const factory of cityLayout.factories) scene.add(createFactory(factory));
-  for (const house of cityLayout.houses) scene.add(createHouse(house));
+  cityLayout.houses.forEach((house, index) => scene.add(createHouse(house, index)));
 
-  const annex = new THREE.Group();
-  annex.position.set(11.2, 0, 4.2);
-  annex.add(box(2.6, 1.8, 3.2, 0x27ae60));
-  annex.add(box(2.9, .28, 3.5, 0x34495e, 0, 1.94, 0));
-  const annexLabel = createLabel("Anexo", .62);
-  annexLabel.position.y = 2.65;
-  annex.add(annexLabel);
-  annex.visible = false;
-  annex.name = "factory-annex";
-  scene.add(annex);
 
-  for (let i = 0; i < 20; i++) {
-    const x = -14 + (i * 1.48) % 28;
-    const z = i % 2 === 0 ? -9.4 : 9.8;
-    const tree = new THREE.Group();
-    tree.position.set(x, 0, z);
-    tree.add(box(0.22, 0.8, 0.22, 0x795548, 0, 0.4, 0));
-    const leaves = new THREE.Mesh(new THREE.ConeGeometry(0.75, 1.7, 8), material(0x2e7d32));
-    leaves.position.y = 1.55;
-    leaves.castShadow = true;
-    tree.add(leaves);
-    scene.add(tree);
+  if (procedural) {
+    for (const lot of procedural.emptyLots) {
+      const marker = box(lot.width, 0.045, lot.depth, 0xd7c7a5, lot.x, 0.025, lot.z);
+      marker.castShadow = false;
+      scene.add(marker);
+    }
+    for (const node of procedural.resources) {
+      const resource = createResource(node.kind, node.radius);
+      resource.position.set(node.x, 0, node.z);
+      scene.add(resource);
+    }
   }
   return scene;
 }

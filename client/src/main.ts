@@ -22,7 +22,8 @@ const camera = new THREE.OrthographicCamera(-16, 16, 10, -10, 0.1, 120);
 camera.position.set(19, 21, 19);
 camera.lookAt(0, 0, 0);
 
-const cityScene = createCity();
+let cityScene = createCity();
+let citySeed: number | undefined;
 let activeScene: THREE.Scene = cityScene;
 let selectedFactory: FactoryLayout | undefined;
 let interiorScene: THREE.Scene | undefined;
@@ -120,10 +121,9 @@ function renderDetails() {
     <div class="muted">${inventoryText(factory)}</div>` : ""}
     <h3>${selectedFactory ? "Empregados" : "Quem precisa de atenção"}</h3>
     <ul>${residents.map((resident) => `<li><strong>${resident.name}</strong> · felicidade ${resident.happiness} · ${resident.thought}</li>`).join("")}</ul>
-    <h3>Objetivos</h3>
-    <ul>${world.objectives.map((objective) => `<li>${objective.completed ? "✓" : "○"} ${objective.title}: ${objective.current}/${objective.target} <span class="muted">(${objective.reward})</span></li>`).join("")}</ul>
-    <h3>Desbloqueios</h3>
-    <ul>${world.unlocks.map((unlock) => `<li>${unlock.unlocked ? "✓" : "○"} ${unlock.title}</li>`).join("")}</ul>
+    <h3>Mundo</h3>
+    <div>Modo observador · seed ${world.seed} · ${world.residents.length} pessoas · ${world.procedural.resources.length} pontos de recurso</div>
+    <div class="muted">1× = 1 minuto simulado por segundo real</div>
   `;
   events.innerHTML = world.events.slice(0, 5)
     .map((event) => `<div>Dia ${event.day} ${event.time} — ${event.message}</div>`)
@@ -162,10 +162,14 @@ function syncWorld(nextWorld: WorldState) {
   speedButton.textContent = `Velocidade ${world.speed}×`;
   status.textContent = selectedFactory
     ? `dentro de ${selectedFactory.name} · dia ${world.day} ${formatTime(world.minuteOfDay)}`
-    : `dia ${world.day} · ${formatTime(world.minuteOfDay)} · sua fábrica R$ ${world.money}`;
+    : `dia ${world.day} · ${formatTime(world.minuteOfDay)} · observando o mundo`;
 
-  const annex = cityScene.getObjectByName("factory-annex");
-  if (annex) annex.visible = world.unlocks.some((unlock) => unlock.id === "expansao" && unlock.unlocked);
+  if (citySeed !== world.seed) {
+    citySeed = world.seed;
+    cityScene = createCity(world.procedural);
+    for (const visual of cityWorkers.values()) cityScene.add(visual.group);
+    if (!selectedFactory) activeScene = cityScene;
+  }
 
   const hour = world.minuteOfDay / 60;
   const daylight = hour > 6 && hour < 18.5;
@@ -207,9 +211,9 @@ async function control(action: string, speed?: number) {
 }
 
 pauseButton.addEventListener("click", () => void control(world?.paused ? "resume" : "pause"));
-speedButton.addEventListener("click", () => void control("speed", world && world.speed >= 4 ? 1 : (world?.speed ?? 1) + 1));
+speedButton.addEventListener("click", () => { const speeds = [1, 2, 4, 6]; const next = speeds[(speeds.indexOf(world?.speed ?? 1) + 1) % speeds.length]; void control("speed", next); });
 resetButton.addEventListener("click", () => {
-  if (window.confirm("Reiniciar a cidade do zero?")) void control("reset");
+  if (window.confirm("Criar um mundo novo e apagar o save atual?")) void control("reset");
 });
 
 function resize() {

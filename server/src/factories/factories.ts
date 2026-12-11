@@ -8,12 +8,12 @@ export interface Recipe {
 }
 
 export const recipes: Record<string, Recipe> = {
-  mina: { inputs: {}, outputs: { ore: 2, coal: 1 }, durationTicks: 34 },
-  energia: { inputs: { coal: 1 }, outputs: { energy: 3 }, durationTicks: 26 },
-  fundicao: { inputs: { ore: 2, energy: 1 }, outputs: { metal: 3 }, durationTicks: 38 },
-  componentes: { inputs: { metal: 1, energy: 1 }, outputs: { components: 3 }, durationTicks: 36 },
-  montadora: { inputs: { components: 2, metal: 1 }, outputs: { vehicles: 1 }, durationTicks: 82 },
-  "sua-fabrica": { inputs: { components: 1, energy: 1 }, outputs: { gadgets: 2 }, durationTicks: 34 },
+  mina: { inputs: {}, outputs: { ore: 2, coal: 1 }, durationTicks: 272 },
+  energia: { inputs: { coal: 1 }, outputs: { energy: 3 }, durationTicks: 208 },
+  fundicao: { inputs: { ore: 2, energy: 1 }, outputs: { metal: 3 }, durationTicks: 304 },
+  componentes: { inputs: { metal: 1, energy: 1 }, outputs: { components: 3 }, durationTicks: 288 },
+  montadora: { inputs: { components: 2, metal: 1 }, outputs: { vehicles: 1 }, durationTicks: 656 },
+  "sua-fabrica": { inputs: { components: 1, energy: 1 }, outputs: { gadgets: 2 }, durationTicks: 272 },
 };
 
 const inventory = (partial: Partial<Inventory>): Inventory => ({
@@ -48,7 +48,7 @@ export function createFactories(): Factory[] {
     makeFactory("energia", "Energia", 2000, { coal: 8, energy: 10 }, ["Turbina", "Gerador"]),
     makeFactory("componentes", "Componentes", 2400, { metal: 5, energy: 6, components: 4 }, ["Prensa", "Montagem fina"]),
     makeFactory("montadora", "Montadora", 3600, { components: 6, metal: 4, vehicles: 1 }, ["Linha A", "Linha B"]),
-    makeFactory("sua-fabrica", "Sua fábrica", 1500, { components: 5, energy: 6, gadgets: 2 }, ["Refinador", "Bancada"]),
+    makeFactory("sua-fabrica", "Oficina de móveis", 1500, { components: 5, energy: 6, gadgets: 2 }, ["Refinador", "Bancada"]),
   ];
 }
 
@@ -93,12 +93,12 @@ export function tickFactories(world: WorldState, log: (message: string) => void)
       }
       machine.status = "working";
       workingMachines += 1;
-      const speedBonus = world.unlocks.find((unlock) => unlock.id === "refinador" && unlock.unlocked && factory.id === "sua-fabrica") ? 1.45 : 1;
+      const speedBonus = 1;
       machine.progress += (machine.level * speedBonus) / recipe.durationTicks;
       if (machine.progress >= 1) {
         machine.progress = 0;
         const produced = addOutputs(factory, recipe);
-        if (factory.id === "sua-fabrica" && world.tick % 3 === 0) {
+        if (factory.id === "sua-fabrica" && world.tick % 24 === 0) {
           log(`Sua fábrica produziu ${produced} gadgets.`);
         }
       }

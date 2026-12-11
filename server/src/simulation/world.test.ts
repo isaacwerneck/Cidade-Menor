@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { createWorld, tickWorld } from "./world";
 
 const world = createWorld();
-for (let index = 0; index < 3600; index += 1) tickWorld(world);
+for (let index = 0; index < 28800; index += 1) tickWorld(world);
 
 assert.equal(world.residents.length, 12);
 assert.equal(world.factories.length, 6);
+assert.equal(world.mode, "observer");
+assert.ok(world.procedural.resources.length >= 30);
 assert.ok(world.day >= 5, `esperava vários dias simulados, veio dia ${world.day}`);
 assert.ok(world.factories.every((factory) => Number.isFinite(factory.money)));
 assert.ok(world.factories.some((factory) => factory.producedTotal > 0), "nenhuma fábrica produziu");
@@ -17,7 +19,8 @@ assert.ok(world.events.length > 0, "nenhum evento foi registrado");
 console.log(JSON.stringify({
   day: world.day,
   tick: world.tick,
-  playerMoney: world.money,
+  seed: world.seed,
+  resources: world.procedural.resources.length,
   averageHappiness: Math.round(world.residents.reduce((sum, resident) => sum + resident.happiness, 0) / world.residents.length),
   factories: world.factories.map((factory) => ({
     id: factory.id,

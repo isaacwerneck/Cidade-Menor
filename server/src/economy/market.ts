@@ -47,7 +47,7 @@ function transfer(buyer: Factory, seller: Factory, item: ItemId, quantity: numbe
 }
 
 export function tickMarket(world: WorldState, log: (message: string) => void) {
-  if (world.tick % 18 !== 0) return;
+  if (world.tick % 144 !== 0) return;
 
   // Cada fábrica tenta manter insumos para algumas rodadas de produção.
   for (const buyer of world.factories) {

@@ -7,14 +7,17 @@
 - [x] Moradores com personalidade, necessidades e felicidade
 - [x] Casas, sono, praça e matar trabalho
 - [x] Compra, venda, estoque, receitas e máquinas
-- [x] Objetivos e desbloqueios iniciais
+- [x] Modo observador sem gamificação
+- [x] Mundo procedural com seed e recursos
+- [x] Tempo definido: 1× = 1 min simulado/s real; 1×/2×/4×/6×
 - [x] Save persistente no servidor
 - [x] Pausa, velocidade e reset
 
 ## Simulador de cidade completo
 - [x] Desenho inicial em `docs/SIMULADOR-CIDADE.md`
-- [ ] Revisar decisões da seção 15 com Isaac
-- [ ] Fase 0 — fundação, lotes, pathfinding e save versionado
+- [x] Requisitos funcionais/não funcionais em `docs/REQUISITOS.md`
+- [x] Fase 0 inicial — observador, seed, recursos, lotes e save v3
+- [ ] Fase 0 restante — pathfinding em grade/grafo e migração de saves futuros
 - [ ] Fase 1 — vida, escola, faculdade e mercado de trabalho
 - [ ] Fase 2 — casa, família e população
 - [ ] Fase 3 — construção e expansão

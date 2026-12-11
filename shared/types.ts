@@ -1,3 +1,5 @@
+import type { ProceduralWorld } from "./procedural";
+
 export type ItemId = "ore" | "coal" | "energy" | "metal" | "components" | "vehicles" | "gadgets";
 export type Inventory = Record<ItemId, number>;
 
@@ -71,23 +73,6 @@ export interface Factory {
   status: string;
 }
 
-export interface Objective {
-  id: string;
-  title: string;
-  description: string;
-  current: number;
-  target: number;
-  completed: boolean;
-  reward: string;
-}
-
-export interface Unlock {
-  id: string;
-  title: string;
-  description: string;
-  unlocked: boolean;
-}
-
 export interface WorldEvent {
   tick: number;
   day: number;
@@ -96,17 +81,17 @@ export interface WorldEvent {
 }
 
 export interface WorldState {
-  version: 2;
+  version: 3;
+  mode: "observer";
+  seed: number;
+  procedural: ProceduralWorld;
   tick: number;
   day: number;
   minuteOfDay: number;
-  money: number;
   paused: boolean;
-  speed: number;
+  speed: 1 | 2 | 4 | 6;
   residents: Resident[];
   factories: Factory[];
-  objectives: Objective[];
-  unlocks: Unlock[];
   events: WorldEvent[];
   startedAt: string;
 }
@@ -118,5 +103,5 @@ export const itemNames: Record<ItemId, string> = {
   metal: "metal",
   components: "componentes",
   vehicles: "veículos",
-  gadgets: "gadgets",
+  gadgets: "móveis",
 };

@@ -8,7 +8,7 @@ export const cityLayout = {
     { id: "energia", name: "Energia", x: 3.4, z: -5.5, color: 0xf1c40f },
     { id: "componentes", name: "Componentes", x: 10, z: -5.5, color: 0x3498db },
     { id: "montadora", name: "Montadora", x: -6.8, z: 4.2, color: 0x9b59b6 },
-    { id: "sua-fabrica", name: "Sua fábrica", x: 6.8, z: 4.2, color: 0x2ecc71 },
+    { id: "sua-fabrica", name: "Oficina de móveis", x: 6.8, z: 4.2, color: 0x2ecc71 },
   ],
   houses: [
     { id: "casa-1", x: -12, z: 8 }, { id: "casa-2", x: -9, z: 8 },

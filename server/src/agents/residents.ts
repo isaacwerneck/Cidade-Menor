@@ -48,7 +48,7 @@ export function createResidents(): Resident[] {
       money: 180 + index * 25,
       wagePerHour: 11 + Math.round(person.personality.ambition * 5),
       actionUntilTick: 0,
-      nextDecisionTick: index * 3,
+      nextDecisionTick: index * 24,
       lastWorkDay: 0,
       skippedWorkDays: 0,
       workedTicksToday: 0,
@@ -63,16 +63,16 @@ function updateHappiness(resident: Resident) {
 
 function decayNeeds(world: WorldState, resident: Resident) {
   const needs = resident.needs;
-  if (resident.state === "sleeping") needs.energy += .45;
-  else needs.energy -= resident.state === "working" ? .075 : .052;
-  needs.hunger -= resident.state === "eating" ? -1 : .06;
-  needs.fun -= resident.state === "leisure" || resident.state === "socializing" ? -.7 : .04;
-  needs.social -= resident.state === "socializing" ? -.8 : .034;
+  if (resident.state === "sleeping") needs.energy += .05625;
+  else needs.energy -= resident.state === "working" ? .009375 : .0065;
+  needs.hunger -= resident.state === "eating" ? -.125 : .0075;
+  needs.fun -= resident.state === "leisure" || resident.state === "socializing" ? -.0875 : .005;
+  needs.social -= resident.state === "socializing" ? -.1 : .00425;
   if (resident.state === "working") {
-    needs.fun -= .014;
+    needs.fun -= .00175;
     resident.workedTicksToday += 1;
     resident.lastWorkDay = world.day;
-    if (world.tick % 30 === 0) {
+    if (world.tick % 240 === 0) {
       const factory = world.factories.find((item) => item.id === resident.jobFactoryId)!;
       const wage = Math.min(factory.money, resident.wagePerHour);
       factory.money -= wage;
@@ -164,7 +164,7 @@ function chooseAction(world: WorldState, resident: Resident, log: (message: stri
     default:
       startWalking(resident, "wander", { x: Math.random() * 22 - 11, z: Math.random() < .5 ? -1.4 : 1.4 }, "dando uma volta");
   }
-  resident.nextDecisionTick = world.tick + 45 + Math.floor(Math.random() * 35);
+  resident.nextDecisionTick = world.tick + 360 + Math.floor(Math.random() * 280);
 }
 
 function arrive(world: WorldState, resident: Resident) {
@@ -183,13 +183,13 @@ function arrive(world: WorldState, resident: Resident) {
     resident.location = "home";
     resident.state = destination === "sleep" ? "sleeping" : "eating";
     resident.thought = destination === "sleep" ? "dormindo" : "comendo";
-    resident.actionUntilTick = world.tick + (destination === "sleep" ? 150 : 42);
+    resident.actionUntilTick = world.tick + (destination === "sleep" ? 1200 : 336);
     return;
   }
   resident.location = destination === "leisure" || destination === "social" ? "plaza" : "city";
   resident.state = destination === "social" ? "socializing" : "leisure";
   resident.thought = destination === "social" ? "conversando na praça" : "relaxando";
-  resident.actionUntilTick = world.tick + 55 + Math.floor(Math.random() * 45);
+  resident.actionUntilTick = world.tick + 440 + Math.floor(Math.random() * 360);
 }
 
 function leaveCurrentPlace(world: WorldState, resident: Resident, log: (message: string) => void) {
@@ -225,7 +225,7 @@ function moveResident(world: WorldState, resident: Resident, log: (message: stri
   const dx = target.x - resident.position.x;
   const dz = target.z - resident.position.z;
   const distance = Math.hypot(dx, dz);
-  const speed = .34;
+  const speed = .0425;
   if (distance <= speed) {
     resident.position = { ...target };
     resident.path.shift();
