@@ -67,6 +67,7 @@ server/src/factories/factories.ts    receitas, máquinas e produção
 server/src/economy/market.ts         preços, compra e venda
 server/src/simulation/world.ts       relógio, tick, save e orquestração
 server/src/simulation/objectives.ts  objetivos e desbloqueios
+docs/SIMULADOR-CIDADE.md            desenho e fases do simulador completo
 docs/IDEIAS.md                       ideias futuras
 docs/BACKLOG.md                      próximos passos
 ```
