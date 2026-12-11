@@ -11,15 +11,46 @@
       <section id="hud" class="panel">
         <strong>Cidade Menor</strong>
         <span id="status">conectando ao servidor…</span>
-        <small>Clique numa fábrica para entrar · Esc ou porta para sair</small>
+        <small>Clique numa fábrica para entrar · Esc ou porta para sair · roda aproxima/afasta · arrastar move a vista</small>
         <div class="controls">
           <button id="pause" type="button">Pausar</button>
           <button id="speed" type="button">Velocidade 1×</button>
+          <button id="zoom-out" type="button">− Vista</button>
+          <button id="zoom-in" type="button">+ Vista</button>
+          <button id="view-reset" type="button">Ver cidade</button>
           <button id="reset" type="button">Reiniciar mundo</button>
+        </div>
+        <div class="view-controls" id="view-controls">
+          <label>Qualidade
+            <select id="quality">
+              <option value="baixo">Baixo</option>
+              <option value="medio">Médio</option>
+              <option value="alto">Alto</option>
+            </select>
+          </label>
+          <label>Tema
+            <select id="theme">
+              <option value="dia">Dia</option>
+              <option value="dourado">Dourado</option>
+              <option value="noite">Noite</option>
+              <option value="automatico">Automático</option>
+            </select>
+          </label>
+          <label><input type="checkbox" id="layer-names" checked /> Nomes</label>
+          <label><input type="checkbox" id="layer-resources" checked /> Recursos</label>
+          <label><input type="checkbox" id="layer-detail" checked /> Detalhe</label>
+          <label><input type="checkbox" id="layer-landuse" /> Uso do solo</label>
+          <label><input type="checkbox" id="layer-transport" /> Transporte</label>
+          <label><input type="checkbox" id="layer-landprice" /> Preço da terra</label>
+          <label><input type="checkbox" id="layer-works" /> Obras</label>
+          <label><input type="checkbox" id="layer-alerts" /> Alertas</label>
+          <button id="photo" type="button">Modo foto (F)</button>
+          <button id="follow-stop" type="button" hidden>Parar de seguir</button>
         </div>
       </section>
       <aside id="details" class="panel"></aside>
       <section id="events" class="panel"></section>
+      <button id="photo-exit" type="button" hidden>Sair do modo foto (F)</button>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

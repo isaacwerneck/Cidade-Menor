@@ -19,10 +19,10 @@
     "dev:server": "tsx watch server/src/index.ts",
     "dev:types": "tsc --noEmit --watch --preserveWatchOutput",
     "typecheck": "tsc --noEmit",
-    "test": "tsx server/src/simulation/world.test.ts",
+    "test": "tsx server/src/simulation/world.test.ts && tsx server/src/simulation/settlementWorks.test.ts && tsx server/src/simulation/specializationTransition.test.ts && tsx server/src/simulation/settlementServices.test.ts && tsx server/src/simulation/settlementFestival.test.ts && tsx server/src/simulation/settlementRoad.test.ts && tsx server/src/simulation/settlementFestivalBonus.test.ts && tsx server/src/simulation/balanceSweep.test.ts && tsx server/src/simulation/factoryReputation.test.ts",
     "start:auto": "node scripts/run-city.mjs",
     "start:check": "node scripts/run-city.mjs --check"
   },
   "type": "module",
-  "version": "0.6.0"
+  "version": "0.64.0"
 }

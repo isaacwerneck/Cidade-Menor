@@ -1,5 +1,6 @@
-import type { Factory, Inventory, ItemId, WorldState } from "../../../shared/types";
+import type { Factory, Inventory, ItemId, ProfessionId, WorldState } from "../../../shared/types";
 import { itemNames } from "../../../shared/types";
+import { wageMultiplierForProfession } from "../../../shared/life";
 
 export interface Recipe {
   inputs: Partial<Record<ItemId, number>>;
@@ -20,11 +21,26 @@ const inventory = (partial: Partial<Inventory>): Inventory => ({
   ore: 0, coal: 0, energy: 0, metal: 0, components: 0, vehicles: 0, gadgets: 0, ...partial,
 });
 
+/** Exigência mínima de profissão por fábrica (v0.10.0): quem está abaixo é desqualificado do posto. */
+export const factoryRequirements: Record<string, ProfessionId> = {
+  mina: "ajudante",
+  energia: "operador",
+  fundicao: "operador",
+  componentes: "tecnico",
+  montadora: "tecnico",
+  "sua-fabrica": "ajudante",
+};
+
+export const requiredProfessionFor = (factoryId: string): ProfessionId =>
+  factoryRequirements[factoryId] ?? "ajudante";
+
 const makeFactory = (
   id: string, name: string, money: number, stock: Partial<Inventory>, machineNames: string[],
 ): Factory => ({
   id,
   name,
+  requiredProfession: requiredProfessionFor(id),
+  reputation: 50,
   money,
   inventory: inventory(stock),
   machines: machineNames.map((machineName, index) => ({
@@ -74,9 +90,23 @@ function addOutputs(factory: Factory, recipe: Recipe) {
 export function tickFactories(world: WorldState, log: (message: string) => void) {
   for (const factory of world.factories) {
     const recipe = recipes[factory.id];
-    factory.workersPresent = world.residents.filter(
+    const workers = world.residents.filter(
       (resident) => resident.alive && resident.jobFactoryId === factory.id && resident.state === "working",
-    ).length;
+    );
+    factory.workersPresent = workers.length;
+    // Profissão qualificada produz mais rápido (e custa mais no salário):
+    // velocidade média dos multiplicadores de quem está na máquina, limitada a 0,9–1,6.
+    // Desempenho (v0.19.0) entra junto: equipe avaliada acima de 70 acelera,
+    // abaixo de 70 desacelera (fator 0,85–1,25), sem passar dos tetos.
+    const professionBonus = workers.length
+      ? Math.max(0.9, Math.min(1.6,
+        workers.reduce((sum, resident) => sum + wageMultiplierForProfession(resident.profession), 0) / workers.length))
+      : 1;
+    const performanceFactor = workers.length
+      ? Math.max(0.85, Math.min(1.25,
+        (workers.reduce((sum, resident) => sum + resident.performance, 0) / workers.length) / 70))
+      : 1;
+    const speedBonus = Math.max(0.8, Math.min(1.8, professionBonus * performanceFactor));
 
     let workingMachines = 0;
     factory.machines.forEach((machine, index) => {
@@ -93,7 +123,6 @@ export function tickFactories(world: WorldState, log: (message: string) => void)
       }
       machine.status = "working";
       workingMachines += 1;
-      const speedBonus = 1;
       machine.progress += (machine.level * speedBonus) / recipe.durationTicks;
       if (machine.progress >= 1) {
         machine.progress = 0;

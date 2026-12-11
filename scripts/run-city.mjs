@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { createConnection } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -35,10 +36,47 @@ function assertGitRepository() {
 }
 
 function modifiedTrackedFiles() {
-  return git(["status", "--porcelain", "--untracked-files=no"])
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => line.slice(3).trim());
+  // Saída com -z (NUL) e SEM trim: o trim comia o espaço inicial do status e a
+  // primeira letra do primeiro arquivo (ex.: "ackage-lock.json"), travando o auto-update.
+  const raw = execFileSync("git", ["status", "--porcelain", "-z", "--untracked-files=no"], {
+    cwd: root,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const files = [];
+  const entries = raw.split("\0").filter(Boolean);
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    // Formato -z: "XY <caminho>"; em renomeação vem um campo extra com a origem.
+    files.push(entry.slice(3));
+    if (entry[0] === "R" || entry[0] === "C") index += 1;
+  }
+  return files;
+}
+
+/** Porta ocupada? (checagem de instância única antes de subir Vite/servidor) */
+function portInUse(port) {
+  return new Promise((resolvePort) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    const done = (value) => { socket.destroy(); resolvePort(value); };
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+    socket.setTimeout(400, () => done(false));
+  });
+}
+
+async function assertSingleInstance() {
+  const busy = [];
+  for (const port of [5173, 2567]) {
+    if (await portInUse(port)) busy.push(port);
+  }
+  if (busy.length > 0) {
+    console.error(
+      `[cidade] a Cidade Menor já está rodando (porta(s) ocupada(s): ${busy.join(", ")}). ` +
+      "Feche a janela/terminal anterior ou rode uma instância só de cada vez — nada foi iniciado de novo.",
+    );
+    process.exit(0);
+  }
 }
 
 function workingTreeIsClean() {
@@ -176,6 +214,7 @@ try {
     console.log(`[cidade] árvore limpa: ${workingTreeIsClean() ? "sim" : "não"}`);
     process.exit(0);
   }
+  await assertSingleInstance();
   if (!existsSync(resolve(root, "node_modules"))) installDependencies();
   startCity();
   await checkForUpdates();

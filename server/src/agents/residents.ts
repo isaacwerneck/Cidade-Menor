@@ -1,5 +1,16 @@
-import { cityLayout, factoryDoor, houseDoor, machineSlot } from "../../../shared/layout";
-import { canWork, initialHealthForAge, lifespanForId } from "../../../shared/life";
+import {
+  cityLayout, collegeDoor, collegeYardSlot, factoryDoor, homeDoor, houseLotById, machineSlot, schoolDoor, schoolYardSlot,
+} from "../../../shared/layout";
+import {
+  canWork, educationLevelFor, HIGHER_ED_END_HOUR, HIGHER_ED_MAX_AGE, HIGHER_TRACK_LABELS,
+  hoursIntoShift, initialHealthForAge, isHigherEdCompleted, isHigherEdTime, isSchoolTime, isShiftWorkTime,
+  lifespanForId, meetsProfessionRequirement, outfitForId,
+  presumedHigherEd, presumedPerformanceForId, professionFor, PROFESSION_LABELS, SCHOOL_END_HOUR, shiftForId,
+  wageAfterProfessionChange, wageMultiplierForProfession,
+} from "../../../shared/life";
+import { findPath } from "../../../shared/navigation";
+import { BUILDER_WORK_END_HOUR, isBuilderWorkTime, isHouseUnderRenovation } from "../../../shared/housing";
+import { walkingMinutesBetween } from "../../../shared/terrain";
 import type {
   DestinationKind, Personality, Position, Resident, WorldState,
 } from "../../../shared/types";
@@ -29,9 +40,18 @@ export function createResidents(): Resident[] {
   return people.map((person, index) => {
     const house = cityLayout.houses[Math.floor(index / 2)];
     const factory = cityLayout.factories[Math.floor(index / 2)];
-    const door = houseDoor(house);
+    const door = homeDoor(house);
     const ageYears = initialAges[index] ?? 25;
     const id = `resident-${index + 1}`;
+    // Faculdade/técnico e profissão presumidos pela idade (v0.9.0): adultos da
+    // população inicial já vêm com trajetória e profissão coerentes.
+    const startEducationLevel = educationLevelFor(ageYears, 4380);
+    const presumedHigher = presumedHigherEd(id, ageYears, startEducationLevel);
+    const startProfession = professionFor({
+      educationLevel: startEducationLevel,
+      higherTrack: presumedHigher.track,
+      higherDays: presumedHigher.days,
+    });
     return {
       id,
       name: person.name,
@@ -40,6 +60,8 @@ export function createResidents(): Resident[] {
       sex: index % 2 === 0 ? "F" : "M",
       alive: true,
       partnerId: `resident-${index % 2 === 0 ? index + 2 : index}`,
+      // Casais da população inicial já estavam juntos antes do dia 1 (v10).
+      relationshipDay: 1,
       parentIds: [],
       homeId: house.id,
       jobFactoryId: factory.id,
@@ -57,7 +79,9 @@ export function createResidents(): Resident[] {
       personality: person.personality,
       happiness: 70,
       money: 180 + index * 25,
-      wagePerHour: 11 + Math.round(person.personality.ambition * 5),
+      wagePerHour: Math.round(
+        (11 + Math.round(person.personality.ambition * 5)) * wageMultiplierForProfession(startProfession),
+      ),
       actionUntilTick: 0,
       nextDecisionTick: index * 24,
       lastWorkDay: 0,
@@ -68,6 +92,41 @@ export function createResidents(): Resident[] {
       ageYears,
       health: initialHealthForAge(ageYears),
       lifespanYears: lifespanForId(id),
+      // População inicial é adulta e já concluiu os estudos no passado do mundo.
+      educationLevel: startEducationLevel,
+      educationDays: 4380,
+      lastSchoolDay: 0,
+      // População inicial já mora na própria casa (sem pais no mundo): nunca "sai de casa".
+      movedOutDay: undefined,
+      // Faculdade/técnico presumidos (v8) e profissão derivada da escolaridade.
+      higherTrack: presumedHigher.track,
+      higherDays: presumedHigher.days,
+      lastHigherDay: 0,
+      profession: startProfession,
+      // Primeiro conjunto da população inicial (v11), pela geração 0.
+      outfit: outfitForId(id, 0, { ageYears, hasJob: true }),
+      // Desempenho inicial presumido (v13); primeira revisão aos 90 dias.
+      performance: presumedPerformanceForId(id, person.personality.diligence, initialHealthForAge(ageYears)),
+      lastReviewDay: 1,
+      workedDaysSinceReview: 0,
+      skippedDaysSinceReview: 0,
+      performanceWarnings: 0,
+      // Turno da fábrica atual (v14) e ficha de prova limpa: a população
+      // inicial já está empregada, sem precisar refazer prova.
+      shift: shiftForId(id, factory.id),
+      applicationDay: 0,
+      examAttempts: 0,
+      examCooldownUntilDay: 0,
+      lastExamScore: 0,
+      lastExamFactoryId: "",
+      // Ninguém da população inicial foi pedreiro ainda (v26).
+      builderRenovations: 0,
+      // Ninguém da população inicial vendeu casa própria ainda (v29).
+      housesSold: 0,
+      saleTotal: 0,
+      lastSaleDay: 0,
+      // Ninguém da população inicial recebeu aluguel de segunda moradia (v31).
+      rentalIncomeTotal: 0,
     };
   });
 }
@@ -77,25 +136,46 @@ function updateHappiness(resident: Resident) {
   resident.happiness = Math.round(clamp(energy * .3 + hunger * .3 + fun * .2 + social * .2));
 }
 
+/** Casa em reforma da qual este morador é o pedreiro (v0.35.0), se houver. */
+function builderHouseFor(world: WorldState, resident: Resident) {
+  return world.houses.find(
+    (house) => isHouseUnderRenovation(house) && house.renovationBuilderId === resident.id,
+  );
+}
+
+/** Vaga do pedreiro no canteiro: ao lado da porta da casa em reforma, na rua. */
+function builderSlot(houseId: string): Position {
+  const lot = houseLotById(houseId);
+  if (!lot) return { x: 0, z: -2 };
+  const door = homeDoor(lot);
+  return { x: door.x + 0.5, z: door.z - 0.5 };
+}
+
 function decayNeeds(world: WorldState, resident: Resident) {
   const needs = resident.needs;
   if (resident.state === "sleeping") needs.energy += .05625;
-  else needs.energy -= resident.state === "working" ? .009375 : .0065;
+  else needs.energy -= resident.state === "working" || resident.state === "building" ? .009375 : .0065;
   needs.hunger -= resident.state === "eating" ? -.125 : .0075;
-  needs.fun -= resident.state === "leisure" || resident.state === "socializing" ? -.0875 : .005;
+  needs.fun -= resident.state === "leisure" || resident.state === "socializing" ? -.0875 : resident.state === "studying" ? -.02 : .005;
   needs.social -= resident.state === "socializing" ? -.1 : .00425;
   if (resident.state === "working") {
     needs.fun -= .00175;
     resident.workedTicksToday += 1;
     resident.lastWorkDay = world.day;
     if (world.tick % 240 === 0) {
-      const factory = world.factories.find((item) => item.id === resident.jobFactoryId)!;
-      const wage = Math.min(factory.money, resident.wagePerHour);
-      factory.money -= wage;
-      factory.expensesTotal += wage;
-      resident.money += wage;
+      const factory = world.factories.find((item) => item.id === resident.jobFactoryId);
+      if (factory) {
+        const wage = Math.min(factory.money, resident.wagePerHour);
+        factory.money -= wage;
+        factory.expensesTotal += wage;
+        resident.money += wage;
+      }
     }
   }
+  // Pedreiro no canteiro (v0.35.0): cansa como o trabalho, mas sem salário
+  // de fábrica nem contagem de presença — a diária vem da reforma, no
+  // advanceHousing, e não conta como falta.
+  if (resident.state === "building") needs.fun -= .00175;
   needs.energy = clamp(needs.energy);
   needs.hunger = clamp(needs.hunger);
   needs.fun = clamp(needs.fun);
@@ -108,12 +188,10 @@ function decayNeeds(world: WorldState, resident: Resident) {
   updateHappiness(resident);
 }
 
-function roadPath(from: Position, to: Position): Position[] {
-  const points: Position[] = [];
-  if (Math.abs(from.z) > .2) points.push({ x: from.x, z: 0 });
-  if (Math.abs(to.x - from.x) > .2) points.push({ x: to.x, z: 0 });
-  points.push(to);
-  return points.filter((point, index) => index === 0 || Math.hypot(point.x - points[index - 1].x, point.z - points[index - 1].z) > .05);
+// Rota pela grade (v0.13.0): A* contornando os prédios e preferindo as ruas,
+// substituindo o caminho em L (z=0) que cortava lotes e quinas de prédio.
+function navigationPath(from: Position, to: Position): Position[] {
+  return findPath(from, to);
 }
 
 function startWalking(resident: Resident, destination: DestinationKind, target: Position, thought: string) {
@@ -122,7 +200,7 @@ function startWalking(resident: Resident, destination: DestinationKind, target: 
   resident.location = destination === "leisure" || destination === "social" ? "city" : resident.location === "factory" ? "factory" : "city";
   resident.path = resident.location === "factory"
     ? [{ x: 0, z: 4.7 }]
-    : roadPath(resident.position, target);
+    : navigationPath(resident.position, target);
   resident.thought = thought;
   // Guarda o destino externo para continuar depois de atravessar a porta.
   resident.actionUntilTick = 0;
@@ -134,19 +212,50 @@ function chooseAction(world: WorldState, resident: Resident, log: (message: stri
   const p = resident.personality;
   const needs = resident.needs;
   const factoryLayout = cityLayout.factories.find((factory) => factory.id === resident.jobFactoryId);
-  const house = cityLayout.houses.find((item) => item.id === resident.homeId)!;
+  const jobFactory = world.factories.find((factory) => factory.id === resident.jobFactoryId);
+  const qualifiedForJob = jobFactory
+    ? meetsProfessionRequirement(resident.profession, jobFactory.requiredProfession)
+    : false;
+  const house = houseLotById(resident.homeId)!;
+  // Pedreiro da reforma (v0.35.0): em horário de obra, o canteiro é o
+  // trabalho do dia — acima da fábrica, abaixo da aula (a guarda de
+  // escola/faculdade zera os demais scores em horário de aula).
+  const builderHouse = builderHouseFor(world, resident);
+  // Distância casa→trabalho entra na decisão (RF-24, v0.15.0): deslocamento a
+  // pé longo torna o turno menos atraente — morar longe custa tempo de vida.
+  // É penalidade de score, não proibição: quem precisa trabalhar continua indo.
+  const commutePenalty = factoryLayout
+    ? Math.min(25, walkingMinutesBetween(homeDoor(house), factoryDoor(factoryLayout)) * 0.6)
+    : 0;
+  // Turno da noite (v14) inverte o relógio do sono: quem trabalha 19h–3h
+  // dorme de dia. Para os demais turnos, o horário de dormir é o da personalidade.
+  const sleepClockHour = resident.shift === "noite" ? (hour + 12) % 24 : hour;
   const isSleepTime = p.sleepHour < 12
-    ? hour < p.wakeHour || hour >= p.sleepHour + 12
-    : hour >= p.sleepHour || hour < p.wakeHour;
-  const isWorkTime = hour >= 8 && hour < 17 && canWork(resident.ageYears);
+    ? sleepClockHour < p.wakeHour || sleepClockHour >= p.sleepHour + 12
+    : sleepClockHour >= p.sleepHour || sleepClockHour < p.wakeHour;
+  const isWorkTime = isShiftWorkTime(resident.shift, hour) && canWork(resident.ageYears);
   const isBaby = resident.ageYears < 3;
   const isMinor = resident.ageYears < 16;
+  const isSchoolHour = isSchoolTime(resident.ageYears, hour);
+  const isCollegeHour = isHigherEdTime(resident, hour);
 
   const scores: { action: DestinationKind; score: number }[] = [
     {
+      action: "school",
+      score: isSchoolHour ? 95 + resident.personality.diligence * 20 - resident.personality.laziness * 15 : -100,
+    },
+    {
+      action: "college",
+      score: isCollegeHour ? 95 + resident.personality.diligence * 20 - resident.personality.laziness * 10 : -100,
+    },
+    {
+      action: "building",
+      score: builderHouse && isBuilderWorkTime(hour) && needs.energy >= 18 && needs.hunger >= 18 ? 200 : -100,
+    },
+    {
       action: "work",
-      score: isWorkTime && factoryLayout
-        ? 38 + p.diligence * 58 + p.ambition * 34 - p.laziness * 62 - (100 - needs.energy) * .48 - (100 - resident.happiness) * .18 + Math.max(0, 520 - resident.money) * .07
+      score: isWorkTime && factoryLayout && qualifiedForJob
+        ? 38 + p.diligence * 58 + p.ambition * 34 - p.laziness * 62 - (100 - needs.energy) * .48 - (100 - resident.happiness) * .18 + Math.max(0, 520 - resident.money) * .07 - commutePenalty
         : -100,
     },
     { action: "sleep", score: (100 - needs.energy) * .95 + (isSleepTime ? 58 : 0) + p.laziness * 8 + (isBaby ? 45 : 0) },
@@ -162,31 +271,60 @@ function chooseAction(world: WorldState, resident: Resident, log: (message: stri
       scores.find((item) => item.action === action)!.score = -100;
     }
   }
+  // Horário escolar (8h–12h, 6–17 anos): vai para a escola, salvo necessidade crítica.
+  if (isSchoolHour && needs.energy >= 18 && needs.hunger >= 18) {
+    for (const item of scores) if (item.action !== "school") item.score = -100;
+  }
+  // Horário de faculdade/técnico (13h–17h, 18–24 anos): vai para a aula, salvo necessidade crítica.
+  if (isCollegeHour && needs.energy >= 18 && needs.hunger >= 18) {
+    for (const item of scores) if (item.action !== "college") item.score = -100;
+  }
   if (needs.energy < 18) scores.find((item) => item.action === "sleep")!.score += 90;
   if (needs.hunger < 18) scores.find((item) => item.action === "eat")!.score += 90;
   scores.sort((a, b) => b.score - a.score);
   // Pequena aleatoriedade entre as duas melhores opções evita robôs idênticos.
   const chosen = scores[Math.random() < .18 && scores[1].score > scores[0].score - 12 ? 1 : 0].action;
 
-  if (isWorkTime && hour >= 10 && chosen !== "work" && resident.lastWorkDay !== world.day && resident.workedTicksToday === 0) {
+  if (isWorkTime && !isCollegeHour && hoursIntoShift(resident.shift, hour) >= 2 && chosen !== "work" && chosen !== "building" && resident.lastWorkDay !== world.day && resident.workedTicksToday === 0) {
     resident.skippedWorkDays += 1;
+    resident.skippedDaysSinceReview += 1;
     resident.lastWorkDay = world.day;
     log(`${resident.name} matou o trabalho hoje (${resident.thought || "personalidade"}).`);
   }
 
   switch (chosen) {
+    case "school":
+      startWalking(resident, "school", schoolDoor(), "indo para a escola");
+      break;
+    case "college":
+      startWalking(
+        resident,
+        "college",
+        collegeDoor(),
+        resident.higherTrack === "tecnico" ? "indo para o curso técnico" : "indo para a faculdade",
+      );
+      break;
+    case "building": {
+      const house = builderHouseFor(world, resident);
+      if (house) {
+        startWalking(resident, "building", builderSlot(house.id), "indo reformar a casa");
+      } else {
+        startWalking(resident, "sleep", homeDoor(houseLotById(resident.homeId)!), "preciso descansar em casa");
+      }
+      break;
+    }
     case "work":
       if (factoryLayout) {
         startWalking(resident, "work", factoryDoor(factoryLayout), `indo trabalhar na ${factoryLayout.name}`);
       } else {
-        startWalking(resident, "sleep", houseDoor(house), "preciso descansar em casa");
+        startWalking(resident, "sleep", homeDoor(house), "preciso descansar em casa");
       }
       break;
     case "sleep":
-      startWalking(resident, "sleep", houseDoor(house), "preciso dormir");
+      startWalking(resident, "sleep", homeDoor(house), "preciso dormir");
       break;
     case "eat":
-      startWalking(resident, "eat", houseDoor(house), "vou comer em casa");
+      startWalking(resident, "eat", homeDoor(house), "vou comer em casa");
       break;
     case "leisure":
       startWalking(resident, "leisure", { x: cityLayout.plaza.x + (Math.random() * 3 - 1.5), z: cityLayout.plaza.z + (Math.random() * 1.6 - .8) }, "quero um tempo na praça");
@@ -200,7 +338,7 @@ function chooseAction(world: WorldState, resident: Resident, log: (message: stri
   resident.nextDecisionTick = world.tick + 360 + Math.floor(Math.random() * 280);
 }
 
-function arrive(world: WorldState, resident: Resident) {
+function arrive(world: WorldState, resident: Resident, log: (message: string) => void) {
   const destination = resident.destination;
   resident.path = [];
   if (destination === "work") {
@@ -210,6 +348,63 @@ function arrive(world: WorldState, resident: Resident) {
     resident.position = machineSlot(slot);
     resident.state = "working";
     resident.thought = "trabalhando";
+    return;
+  }
+  if (destination === "school") {
+    const students = world.residents.filter((item) => item.alive && isSchoolTime(item.ageYears, hourOf(world)));
+    const slot = Math.max(0, students.findIndex((item) => item.id === resident.id));
+    resident.location = "school";
+    resident.position = schoolYardSlot(slot);
+    resident.state = "studying";
+    resident.thought = "estudando na escola";
+    const hoursLeft = Math.max(0.5, SCHOOL_END_HOUR - hourOf(world));
+    resident.actionUntilTick = world.tick + Math.round(hoursLeft * 240);
+    // Presença: conta no máximo um dia letivo por dia (na chegada à escola).
+    if (resident.lastSchoolDay !== world.day) {
+      resident.lastSchoolDay = world.day;
+      resident.educationDays += 1;
+      resident.educationLevel = educationLevelFor(resident.ageYears, resident.educationDays);
+    }
+    return;
+  }
+  if (destination === "college") {
+    const students = world.residents.filter((item) => item.alive && isHigherEdTime(item, hourOf(world)));
+    const slot = Math.max(0, students.findIndex((item) => item.id === resident.id));
+    resident.location = "college";
+    resident.position = collegeYardSlot(slot);
+    resident.state = "studying";
+    resident.thought = resident.higherTrack === "tecnico"
+      ? "estudando no curso técnico"
+      : "estudando na faculdade";
+    const hoursLeft = Math.max(0.5, HIGHER_ED_END_HOUR - hourOf(world));
+    resident.actionUntilTick = world.tick + Math.round(hoursLeft * 240);
+    // Presença: conta no máximo um dia de aula superior por dia (na chegada).
+    if (resident.lastHigherDay !== world.day) {
+      resident.lastHigherDay = world.day;
+      const wasCompleted = isHigherEdCompleted(resident.higherTrack, resident.higherDays);
+      resident.higherDays += 1;
+      if (!wasCompleted && isHigherEdCompleted(resident.higherTrack, resident.higherDays)) {
+        const nextProfession = professionFor(resident);
+        if (nextProfession !== resident.profession) {
+          resident.wagePerHour = wageAfterProfessionChange(
+            resident.wagePerHour, resident.profession, nextProfession,
+          );
+          resident.profession = nextProfession;
+        }
+        log(`${resident.name} concluiu ${HIGHER_TRACK_LABELS[resident.higherTrack]} e virou ${PROFESSION_LABELS[nextProfession]}.`);
+      }
+    }
+    return;
+  }
+  if (destination === "building") {
+    const house = builderHouseFor(world, resident);
+    const slot = house ? builderSlot(house.id) : { x: resident.position.x, z: resident.position.z };
+    resident.location = "home";
+    resident.position = slot;
+    resident.state = "building";
+    resident.thought = "reformando a casa";
+    const hoursLeft = Math.max(0.5, BUILDER_WORK_END_HOUR - hourOf(world));
+    resident.actionUntilTick = world.tick + Math.round(hoursLeft * 240);
     return;
   }
   if (destination === "sleep" || destination === "eat") {
@@ -236,9 +431,9 @@ function leaveCurrentPlace(world: WorldState, resident: Resident, log: (message:
     return;
   }
   if (resident.location === "home") {
-    const house = cityLayout.houses.find((item) => item.id === resident.homeId)!;
+    const house = houseLotById(resident.homeId)!;
     resident.location = "city";
-    resident.position = houseDoor(house);
+    resident.position = homeDoor(house);
     resident.state = "idle";
     resident.destination = undefined;
     resident.nextDecisionTick = world.tick;
@@ -252,7 +447,7 @@ function leaveCurrentPlace(world: WorldState, resident: Resident, log: (message:
 function moveResident(world: WorldState, resident: Resident, log: (message: string) => void) {
   const target = resident.path[0];
   if (!target) {
-    arrive(world, resident);
+    arrive(world, resident, log);
     return;
   }
   const dx = target.x - resident.position.x;
@@ -267,7 +462,7 @@ function moveResident(world: WorldState, resident: Resident, log: (message: stri
         leaveCurrentPlace(world, resident, log);
         chooseAction(world, resident, log);
       } else {
-        arrive(world, resident);
+        arrive(world, resident, log);
       }
     }
     return;
@@ -288,18 +483,63 @@ export function tickResidents(world: WorldState, log: (message: string) => void)
     }
 
     if (resident.state === "working") {
-      if (!canWork(resident.ageYears) || hour >= 17 || resident.needs.energy < 14 || resident.needs.hunger < 16 || (hour >= 12 && hour < 13 && resident.needs.hunger < 52)) {
+      const collegeTime = isHigherEdTime(resident, hour);
+      const jobFactory = world.factories.find((factory) => factory.id === resident.jobFactoryId);
+      const qualifiedForJob = jobFactory
+        ? meetsProfessionRequirement(resident.profession, jobFactory.requiredProfession)
+        : false;
+      const inShift = isShiftWorkTime(resident.shift, hour);
+      // Pedreiro (v0.35.0): em horário de obra, sai da fábrica para o
+      // canteiro — a saída pela porta redecide a ação e o score da obra vence.
+      const builderHouse = builderHouseFor(world, resident);
+      if (builderHouse && isBuilderWorkTime(hour) && resident.needs.energy >= 18 && resident.needs.hunger >= 18) {
+        resident.state = "walking";
+        resident.destination = "building";
+        resident.path = [{ x: 0, z: 4.7 }];
+        resident.thought = "hora da obra — vou reformar a casa";
+        continue;
+      }
+      if (!qualifiedForJob || !canWork(resident.ageYears) || !inShift || collegeTime || resident.needs.energy < 14 || resident.needs.hunger < 16 || (hour >= 12 && hour < 13 && resident.needs.hunger < 52)) {
         resident.state = "walking";
         resident.destination = resident.needs.energy < 20 ? "sleep" : "leisure";
         resident.path = [{ x: 0, z: 4.7 }];
-        resident.thought = hour >= 17 ? "fim do turno" : "não aguento mais trabalhar agora";
+        resident.thought = collegeTime
+          ? (resident.higherTrack === "tecnico" ? "hora do curso técnico" : "hora da faculdade")
+          : !qualifiedForJob ? "sem qualificação para este posto"
+          : !inShift ? "fim do turno" : "não aguento mais trabalhar agora";
       }
       continue;
     }
 
+    if (resident.state === "building") {
+      // A obra acaba às 17h (ou quando o pedreiro não aguenta mais); sair do
+      // canteiro volta para casa pela porta, como sair de casa normalmente.
+      const over = hour >= BUILDER_WORK_END_HOUR || world.tick >= resident.actionUntilTick
+        || resident.needs.energy < 14 || resident.needs.hunger < 16;
+      if (over) leaveCurrentPlace(world, resident, log);
+      continue;
+    }
+
     if (resident.state === "sleeping") {
-      const wake = hour >= resident.personality.wakeHour && hour < 12 && resident.needs.energy > 58;
+      // Turno da noite dorme de dia e acorda à tarde, a tempo do turno das 19h.
+      const wake = resident.shift === "noite"
+        ? hour >= 12 && hour < 19 && resident.needs.energy > 58
+        : hour >= resident.personality.wakeHour && hour < 12 && resident.needs.energy > 58;
       if (wake || resident.needs.energy >= 98) leaveCurrentPlace(world, resident, log);
+      continue;
+    }
+
+    if (resident.state === "studying") {
+      // Escola acaba às 12h; faculdade/técnico, às 17h (inclusive no dia da formatura).
+      const classOver = resident.location === "college"
+        ? hour >= HIGHER_ED_END_HOUR || resident.ageYears > HIGHER_ED_MAX_AGE
+          || resident.needs.energy < 14 || resident.needs.hunger < 16
+        : hour >= SCHOOL_END_HOUR || !isSchoolTime(resident.ageYears, hour)
+          || resident.needs.energy < 14 || resident.needs.hunger < 16;
+      if (classOver || world.tick >= resident.actionUntilTick) {
+        resident.location = "city";
+        leaveCurrentPlace(world, resident, log);
+      }
       continue;
     }
 

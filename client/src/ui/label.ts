@@ -17,5 +17,7 @@ export function createLabel(text: string, scale = 1) {
   const texture = new THREE.CanvasTexture(canvas);
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
   sprite.scale.set(3.4 * scale, .85 * scale, 1);
+  // Camada "nomes" das opções visuais (RF-32, v0.17.0).
+  sprite.userData.viewLayer = "nomes";
   return sprite;
 }
