@@ -1,0 +1,28 @@
+{
+  "dependencies": {
+    "three": "latest"
+  },
+  "devDependencies": {
+    "@types/node": "latest",
+    "@types/three": "latest",
+    "concurrently": "latest",
+    "tsx": "latest",
+    "typescript": "latest",
+    "vite": "latest"
+  },
+  "name": "cidade-menor",
+  "private": true,
+  "scripts": {
+    "build": "tsc --noEmit && vite build --config client/vite.config.ts",
+    "dev": "concurrently -n CLIENT,SERVER,TYPES -c cyan,magenta,yellow \"npm:dev:client\" \"npm:dev:server\" \"npm:dev:types\"",
+    "dev:client": "vite --config client/vite.config.ts --host 127.0.0.1 --port 5173",
+    "dev:server": "tsx watch server/src/index.ts",
+    "dev:types": "tsc --noEmit --watch --preserveWatchOutput",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx server/src/simulation/world.test.ts",
+    "start:auto": "node scripts/run-city.mjs",
+    "start:check": "node scripts/run-city.mjs --check"
+  },
+  "type": "module",
+  "version": "0.3.0"
+}

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mini Cidade Industrial</title>
+  </head>
+  <body>
+    <main id="app">
+      <canvas id="game"></canvas>
+      <section id="hud" class="panel">
+        <strong>Mini Cidade Industrial</strong>
+        <span id="status">conectando ao servidor…</span>
+        <small>Clique numa fábrica para entrar · Esc ou porta para sair</small>
+        <div class="controls">
+          <button id="pause" type="button">Pausar</button>
+          <button id="speed" type="button">Velocidade 1×</button>
+          <button id="reset" type="button">Reiniciar mundo</button>
+        </div>
+      </section>
+      <aside id="details" class="panel"></aside>
+      <section id="events" class="panel"></section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,38 @@
+* { box-sizing: border-box; }
+html, body, #app { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+body { font-family: Inter, system-ui, sans-serif; background: #9fd8ef; color: white; }
+#game { display: block; width: 100%; height: 100%; }
+.panel {
+  position: fixed; padding: 12px 14px; border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 16px; background: rgb(18 25 34 / 80%); backdrop-filter: blur(12px);
+  box-shadow: 0 12px 34px rgb(0 0 0 / 20%);
+}
+#hud { top: 14px; left: 14px; display: grid; gap: 4px; max-width: min(390px, calc(100vw - 28px)); }
+#hud strong { font-size: 16px; }
+#hud span { font-size: 13px; }
+#hud small { font-size: 11px; opacity: .7; }
+.controls { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+button {
+  border: 0; border-radius: 999px; padding: 6px 10px; cursor: pointer;
+  background: rgb(255 255 255 / 14%); color: white; font: inherit; font-size: 12px;
+}
+button:hover { background: rgb(255 255 255 / 24%); }
+#details {
+  top: 14px; right: 14px; width: min(360px, calc(100vw - 28px));
+  max-height: calc(100vh - 150px); overflow: auto; font-size: 12px; line-height: 1.45;
+}
+#details h2 { margin: 0 0 7px; font-size: 14px; }
+#details h3 { margin: 13px 0 5px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; opacity: .78; }
+#details ul { margin: 0; padding-left: 17px; }
+#details li { margin: 3px 0; }
+.muted { opacity: .72; }
+#events {
+  left: 14px; bottom: 14px; width: min(520px, calc(100vw - 28px));
+  max-height: 132px; overflow: hidden; font-size: 12px; line-height: 1.45;
+}
+#events div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: .88; }
+#events div:first-child { opacity: 1; font-weight: 650; }
+@media (max-width: 760px) {
+  #details { display: none; }
+  #events { max-height: 92px; }
+}
