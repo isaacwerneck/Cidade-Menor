@@ -34,13 +34,22 @@ function assertGitRepository() {
   git(["remote", "get-url", "origin"]);
 }
 
+function modifiedTrackedFiles() {
+  return git(["status", "--porcelain", "--untracked-files=no"])
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.slice(3).trim());
+}
+
 function workingTreeIsClean() {
-  return git(["status", "--porcelain", "--untracked-files=no"]) === "";
+  // npm pode reescrever o lockfile no Windows; isso não é edição do Isaac.
+  return modifiedTrackedFiles().every((file) => file === "package-lock.json");
 }
 
 function installDependencies() {
   console.log("[cidade] instalando dependências…");
-  run(npmCommand, ["install"], { inherit: true });
+  const hasLockfile = existsSync(resolve(root, "package-lock.json"));
+  run(npmCommand, [hasLockfile ? "ci" : "install"], { inherit: true });
 }
 
 function startCity() {
@@ -116,8 +125,11 @@ async function checkForUpdates() {
       return;
     }
     if (!workingTreeIsClean()) {
-      console.log("[cidade] atualização aguardando: há arquivos rastreados modificados neste PC.");
+      console.log(`[cidade] atualização aguardando: arquivos modificados neste PC: ${modifiedTrackedFiles().join(", ")}`);
       return;
+    }
+    if (modifiedTrackedFiles().includes("package-lock.json")) {
+      git(["restore", "package-lock.json"]);
     }
 
     const changedFiles = git(["diff", "--name-only", `HEAD..origin/${branch}`]).split("\n").filter(Boolean);
