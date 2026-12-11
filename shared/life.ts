@@ -48,3 +48,57 @@ export function lifespanForId(id: string): number {
 export function initialHealthForAge(ageYears: number): number {
   return Math.max(35, Math.min(98, Math.round(97 - ageYears * 0.4)));
 }
+
+// --- Ciclo de vida completo (v0.6.0) ---
+
+export const MAX_HOUSEHOLD_SIZE = 5;
+export const MAX_CHILDREN_PER_BIRTH_PARENT = 4;
+export const BIRTH_COOLDOWN_DAYS = 730;
+export const BIRTH_MIN_AGE = 20;
+export const BIRTH_MAX_AGE = 40;
+export const PARTNER_MAX_BIRTH_AGE = 45;
+
+/** Hash estável de string (mesma entrada → mesmo número em qualquer mundo). */
+export function hashString(value: string): number {
+  let hash = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    hash = (hash * 31 + value.charCodeAt(index)) >>> 0;
+  }
+  return hash;
+}
+
+/** Sexo determinístico pelo sufixo numérico do id (par = F, ímpar = M). */
+export function sexForId(id: string): "F" | "M" {
+  const match = /(\d+)$/.exec(id);
+  const numeric = match ? Number(match[1]) : hashString(id);
+  return numeric % 2 === 0 ? "F" : "M";
+}
+
+/** Personalidade determinística derivada do id (bebês novos não nascem aleatórios). */
+export function personalityForId(id: string) {
+  const h1 = hashString(`${id}:diligence`);
+  const h2 = hashString(`${id}:sociability`);
+  const h3 = hashString(`${id}:ambition`);
+  const diligence = 0.25 + (h1 % 70) / 100;
+  return {
+    diligence,
+    laziness: Math.max(0.05, Math.min(0.9, 1 - diligence - (h1 % 20) / 100)),
+    sociability: 0.2 + (h2 % 75) / 100,
+    ambition: 0.2 + (h3 % 75) / 100,
+    sleepHour: 21.5 + (h2 % 5) * 0.5,
+    wakeHour: 6 + (h3 % 4) * 0.5,
+  };
+}
+
+/** Morte natural: a pessoa morre ao completar a expectativa de vida. */
+export const shouldDieByAge = (ageYears: number, lifespanYears: number) =>
+  ageYears >= lifespanYears;
+
+/**
+ * Dia de nascimento determinístico: exatamente um dia a cada 730 dias por
+ * progenitor (o passo 353 é coprimo com 730, então o resíduo varre o ciclo
+ * inteiro). Mesma mãe + mesmo dia = mesmo resultado, sempre.
+ */
+export function birthDueToday(birthParentId: string, day: number): boolean {
+  return (hashString(birthParentId) + day * 353) % BIRTH_COOLDOWN_DAYS === 0;
+}

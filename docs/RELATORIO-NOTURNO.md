@@ -52,3 +52,50 @@ e limitada). Pathfinding continua o de ruas ortogonais da Fase 0.
 Próxima fatia sugerida: ciclo de vida completo — nascimentos a partir de casais/moradia,
 morte ao fim da expectativa de vida com evento, e criança/adolescente fora do trabalho
 com rotina própria (preparando a Fase 2, escola).
+
+## v0.6.0 — Fase 1/2: ciclo de vida completo (nascimento, família e morte)
+
+O que entrou:
+
+- **Família e sexo** (`shared/life.ts`, `shared/types.ts`): cada pessoa tem `sex` (F/M,
+  determinístico pelo id), `alive`, `partnerId`, `parentIds`, `deathDay`,
+  `causeOfDeath` e `lastBirthDay`. A população inicial já alterna F/M por casa, então
+  cada casa começa com um casal.
+- **Formação de casais** (`advanceLife` em `server/src/simulation/world.ts`, na virada
+  do dia): adultos vivos sem parceiro que moram na mesma casa formam um casal F+M,
+  com evento registrado. Parceiro de quem morre fica livre para formar outro casal.
+- **Nascimentos**: casal na mesma casa, progenitor de 20–40 anos, parceiro até 45,
+  no máximo 5 moradores vivos por casa, no máximo 4 filhos por progenitor e intervalo
+  mínimo de 730 dias (2 anos) entre nascimentos. A rolagem diária é determinística
+  (`birthDueToday`: ~1 chance a cada 730 dias por casal elegível) — mesma mãe e mesmo
+  dia dão sempre o mesmo resultado, sem aleatoriedade de servidor. O bebê nasce com
+  nome, cor, personalidade e expectativa derivados do id, registrado na linha do tempo.
+- **Morte**: ao completar a expectativa de vida (68–92 anos) ou com a saúde em 0, a
+  pessoa morre, sai do trabalho e da simulação, o parceiro fica viúvo e o evento é
+  registrado com idade e causa. Os mortos continuam no save como história da cidade
+  (não somem da lista), mas não aparecem no mapa nem nas listas do HUD.
+- **Rotina de menores**: bebês (<3 anos) ficam em casa dormindo/comendo; crianças e
+  adolescentes (3–15) têm lazer/social reforçados e nunca trabalham. Saúde continua
+  sem influenciar decisões nesta fatia (só a morte por saúde 0).
+- **Save v5 com migração** (`migrateWorld`): saves v4 (e v3, via cadeia) ganham os
+  campos novos sem apagar ninguém — sexo pelo id, vivos por padrão, pais vazios e
+  casais formados entre adultos da mesma casa. Parceiro inválido é limpo.
+- **HUD**: resumo mostra população viva, menores de 16 e mortes registradas; a lista
+  mostra parceiro e pais quando existem; mortos somem do mapa.
+
+Arquivos: `shared/life.ts`, `shared/types.ts`, `server/src/simulation/world.ts`,
+`server/src/agents/residents.ts`, `server/src/factories/factories.ts`,
+`server/src/simulation/world.test.ts`, `client/src/main.ts`, `package.json` (0.6.0),
+`README.md`, `docs/BACKLOG.md`, este relatório.
+
+Testes: `npm run typecheck`, `npm test` (migração v4→v5, sexo determinístico, rolagem
+de nascimento, morte natural e por saúde com viuvez, nascimento com cooldown e
+capacidade da casa, bebê que nunca trabalha em 3000 ticks, invariantes da simulação
+de 5 dias), `npm run build` e checagem de `GET /api/world` (version 5). Conferência
+visual em navegador: não feita nesta execução (sem meio local confiável).
+
+Limitações desta fatia: ainda não há escola/faculdade (crianças não estudam ainda),
+nem saída da casa dos pais, aluguel ou compra de casa; o progenitor que dá à luz é
+sempre o parceiro F do casal (simplificação); saúde só mata ao zerar, sem adoecer
+visivelmente antes. Próxima fatia sugerida: Fase 2 — escola para crianças/adolescentes
+(preparando profissões), ou sair de casa/mercado de moradia para casais novos.

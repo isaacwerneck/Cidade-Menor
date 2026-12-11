@@ -21,9 +21,12 @@
 - [ ] Fase 1 — vida, escola, faculdade e mercado de trabalho
   - [x] Calendário ano/mês/estação e aniversários (v0.5.0)
   - [x] Idade, estágio de vida, saúde e aposentadoria aos 65 (v0.5.0)
-  - [ ] Nascimento, família e morte
+  - [x] Nascimento, família (casais) e morte — save v5, migração v4→v5 (v0.6.0)
+  - [x] Rotina de bebê/criança/adolescente fora do trabalho (v0.6.0)
   - [ ] Escola, faculdade e profissões
 - [ ] Fase 2 — casa, família e população
+  - [x] Casais por moradia, nascimentos com capacidade/cooldown e morte registrada (v0.6.0)
+  - [ ] Sair da casa dos pais, aluguel/compra e superlotação completa
 - [ ] Fase 3 — construção e expansão
 - [ ] Fase 4 — economia completa, governo e eleições
 - [ ] Fase 5 — trânsito, clima e emergências

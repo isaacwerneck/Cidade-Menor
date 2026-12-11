@@ -32,6 +32,19 @@ export interface Resident {
   id: string;
   name: string;
   color: number;
+  /** Sexo usado nas regras de família/nascimento (F = progenitor que dá à luz). */
+  sex: "F" | "M";
+  /** Vivos participam da simulação; mortos ficam registrados no save como história. */
+  alive: boolean;
+  /** Id do parceiro/parceira, quando há casal formado na mesma casa. */
+  partnerId?: string;
+  /** Ids dos pais (vazio para a população inicial). */
+  parentIds: string[];
+  /** Dia absoluto da morte, quando aplicável. */
+  deathDay?: number;
+  causeOfDeath?: string;
+  /** Dia absoluto do último nascimento deste progenitor (cooldown de 2 anos). */
+  lastBirthDay?: number;
   homeId: string;
   jobFactoryId: string;
   position: Position;
@@ -89,7 +102,7 @@ export interface WorldEvent {
 }
 
 export interface WorldState {
-  version: 4;
+  version: 5;
   mode: "observer";
   seed: number;
   layoutVersion?: number;

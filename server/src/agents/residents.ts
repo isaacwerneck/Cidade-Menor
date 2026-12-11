@@ -36,6 +36,11 @@ export function createResidents(): Resident[] {
       id,
       name: person.name,
       color: person.color,
+      // População inicial alterna F/M por casa: cada casa começa com um casal.
+      sex: index % 2 === 0 ? "F" : "M",
+      alive: true,
+      partnerId: `resident-${index % 2 === 0 ? index + 2 : index}`,
+      parentIds: [],
       homeId: house.id,
       jobFactoryId: factory.id,
       position: { x: door.x + (index % 2 ? .45 : -.45), z: door.z },
@@ -128,27 +133,35 @@ function chooseAction(world: WorldState, resident: Resident, log: (message: stri
   const hour = hourOf(world);
   const p = resident.personality;
   const needs = resident.needs;
-  const factoryLayout = cityLayout.factories.find((factory) => factory.id === resident.jobFactoryId)!;
+  const factoryLayout = cityLayout.factories.find((factory) => factory.id === resident.jobFactoryId);
   const house = cityLayout.houses.find((item) => item.id === resident.homeId)!;
   const isSleepTime = p.sleepHour < 12
     ? hour < p.wakeHour || hour >= p.sleepHour + 12
     : hour >= p.sleepHour || hour < p.wakeHour;
   const isWorkTime = hour >= 8 && hour < 17 && canWork(resident.ageYears);
+  const isBaby = resident.ageYears < 3;
+  const isMinor = resident.ageYears < 16;
 
   const scores: { action: DestinationKind; score: number }[] = [
     {
       action: "work",
-      score: isWorkTime
+      score: isWorkTime && factoryLayout
         ? 38 + p.diligence * 58 + p.ambition * 34 - p.laziness * 62 - (100 - needs.energy) * .48 - (100 - resident.happiness) * .18 + Math.max(0, 520 - resident.money) * .07
         : -100,
     },
-    { action: "sleep", score: (100 - needs.energy) * .95 + (isSleepTime ? 58 : 0) + p.laziness * 8 },
-    { action: "eat", score: (100 - needs.hunger) * 1.05 + (hour > 11.5 && hour < 13.5 ? 24 : 0) },
-    { action: "leisure", score: (100 - needs.fun) * .72 + p.laziness * 28 + (isWorkTime ? p.laziness * 34 : 12) },
-    { action: "social", score: (100 - needs.social) * .68 + p.sociability * 34 },
+    { action: "sleep", score: (100 - needs.energy) * .95 + (isSleepTime ? 58 : 0) + p.laziness * 8 + (isBaby ? 45 : 0) },
+    { action: "eat", score: (100 - needs.hunger) * 1.05 + (hour > 11.5 && hour < 13.5 ? 24 : 0) + (isBaby ? 30 : 0) },
+    { action: "leisure", score: (100 - needs.fun) * .72 + p.laziness * 28 + (isWorkTime ? p.laziness * 34 : 12) + (isMinor && !isBaby ? 22 : 0) },
+    { action: "social", score: (100 - needs.social) * .68 + p.sociability * 34 + (isMinor && !isBaby ? 18 : 0) },
     { action: "wander", score: 18 + p.sociability * 8 },
   ];
 
+  // Bebês ficam em casa (dormir/comer); crianças e adolescentes não trabalham.
+  if (isBaby) {
+    for (const action of ["leisure", "social", "wander"] as DestinationKind[]) {
+      scores.find((item) => item.action === action)!.score = -100;
+    }
+  }
   if (needs.energy < 18) scores.find((item) => item.action === "sleep")!.score += 90;
   if (needs.hunger < 18) scores.find((item) => item.action === "eat")!.score += 90;
   scores.sort((a, b) => b.score - a.score);
@@ -163,7 +176,11 @@ function chooseAction(world: WorldState, resident: Resident, log: (message: stri
 
   switch (chosen) {
     case "work":
-      startWalking(resident, "work", factoryDoor(factoryLayout), `indo trabalhar na ${factoryLayout.name}`);
+      if (factoryLayout) {
+        startWalking(resident, "work", factoryDoor(factoryLayout), `indo trabalhar na ${factoryLayout.name}`);
+      } else {
+        startWalking(resident, "sleep", houseDoor(house), "preciso descansar em casa");
+      }
       break;
     case "sleep":
       startWalking(resident, "sleep", houseDoor(house), "preciso dormir");
@@ -187,7 +204,7 @@ function arrive(world: WorldState, resident: Resident) {
   const destination = resident.destination;
   resident.path = [];
   if (destination === "work") {
-    const coworkers = world.residents.filter((item) => item.jobFactoryId === resident.jobFactoryId);
+    const coworkers = world.residents.filter((item) => item.alive && item.jobFactoryId === resident.jobFactoryId);
     const slot = Math.max(0, coworkers.findIndex((item) => item.id === resident.id));
     resident.location = "factory";
     resident.position = machineSlot(slot);
@@ -210,9 +227,9 @@ function arrive(world: WorldState, resident: Resident) {
 
 function leaveCurrentPlace(world: WorldState, resident: Resident, log: (message: string) => void) {
   if (resident.location === "factory") {
-    const factoryLayout = cityLayout.factories.find((factory) => factory.id === resident.jobFactoryId)!;
+    const factoryLayout = cityLayout.factories.find((factory) => factory.id === resident.jobFactoryId);
     resident.location = "city";
-    resident.position = factoryDoor(factoryLayout);
+    resident.position = factoryLayout ? factoryDoor(factoryLayout) : resident.position;
     resident.state = "idle";
     resident.destination = undefined;
     resident.nextDecisionTick = world.tick;
@@ -262,6 +279,7 @@ function moveResident(world: WorldState, resident: Resident, log: (message: stri
 export function tickResidents(world: WorldState, log: (message: string) => void) {
   const hour = hourOf(world);
   for (const resident of world.residents) {
+    if (!resident.alive) continue;
     decayNeeds(world, resident);
 
     if (resident.state === "walking") {

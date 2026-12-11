@@ -75,7 +75,7 @@ export function tickFactories(world: WorldState, log: (message: string) => void)
   for (const factory of world.factories) {
     const recipe = recipes[factory.id];
     factory.workersPresent = world.residents.filter(
-      (resident) => resident.jobFactoryId === factory.id && resident.state === "working",
+      (resident) => resident.alive && resident.jobFactoryId === factory.id && resident.state === "working",
     ).length;
 
     let workingMachines = 0;

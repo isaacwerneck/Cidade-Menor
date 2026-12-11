@@ -41,6 +41,7 @@ Um comando sobe três coisas:
 - Clique numa fábrica para entrar no interior; `Esc` ou a porta verde volta para a cidade.
 - Moradores têm nome, barra de felicidade, casa, emprego, personalidade, energia, fome, diversão e vida social.
 - Cada pessoa tem idade, estágio de vida (criança → idoso), saúde e expectativa de vida; faz aniversário, se aposenta aos 65 e o calendário mostra ano, mês e estação. Save v4 migra o save v3 sem apagar a cidade.
+- Ciclo de vida completo: casais se formam na mesma casa, bebês nascem (com limite de moradia, idade e intervalo), crianças ficam em casa/praça sem trabalhar e pessoas morrem ao fim da expectativa de vida, com evento na linha do tempo. Save v5 migra o v4 sem apagar a cidade; mortos ficam registrados no save como história.
 - Alguns moradores preguiçosos podem matar o trabalho, principalmente cansados ou infelizes.
 - Fábricas compram insumos umas das outras, produzem por receitas e vendem produtos finais.
 - Mundo procedural com seed, recursos naturais, lotes vazios e casas de tamanhos/cores diferentes.

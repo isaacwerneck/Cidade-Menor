@@ -108,13 +108,19 @@ function inventoryText(factory: Factory) {
 
 function renderDetails() {
   if (!world) return;
-  const averageHappiness = Math.round(world.residents.reduce((sum, resident) => sum + resident.happiness, 0) / world.residents.length);
+  const aliveResidents = world.residents.filter((resident) => resident.alive);
+  const averageHappiness = aliveResidents.length
+    ? Math.round(aliveResidents.reduce((sum, resident) => sum + resident.happiness, 0) / aliveResidents.length)
+    : 0;
+  const childCount = aliveResidents.filter((resident) => resident.ageYears < 16).length;
+  const deathCount = world.residents.length - aliveResidents.length;
+  const parentName = (id: string) => world!.residents.find((resident) => resident.id === id)?.name ?? "?";
   const factory = selectedFactory
     ? world.factories.find((item) => item.id === selectedFactory!.id)
     : world.factories.find((item) => item.id === "sua-fabrica");
   const residents = selectedFactory
-    ? world.residents.filter((resident) => resident.jobFactoryId === selectedFactory!.id)
-    : [...world.residents].sort((a, b) => a.happiness - b.happiness).slice(0, 5);
+    ? aliveResidents.filter((resident) => resident.jobFactoryId === selectedFactory!.id)
+    : [...aliveResidents].sort((a, b) => a.happiness - b.happiness).slice(0, 5);
 
   const date = dateFromAbsoluteDay(world.day);
   details.innerHTML = `
@@ -123,9 +129,9 @@ function renderDetails() {
     ${factory ? `<div><strong>${factory.name}</strong>: R$ ${Math.round(factory.money)} · ${factory.status}</div>
     <div class="muted">${inventoryText(factory)}</div>` : ""}
     <h3>${selectedFactory ? "Empregados" : "Quem precisa de atenção"}</h3>
-    <ul>${residents.map((resident) => `<li><strong>${resident.name}</strong> · ${resident.ageYears} anos (${stageForAge(resident.ageYears)}) · saúde ${Math.round(resident.health)} · felicidade ${resident.happiness} · ${resident.thought}</li>`).join("")}</ul>
+    <ul>${residents.map((resident) => `<li><strong>${resident.name}</strong> · ${resident.ageYears} anos (${stageForAge(resident.ageYears)}) · saúde ${Math.round(resident.health)} · felicidade ${resident.happiness} · ${resident.thought}${resident.parentIds.length ? ` · filho(a) de ${resident.parentIds.map(parentName).join(" e ")}` : ""}${resident.partnerId ? ` · parceiro(a): ${parentName(resident.partnerId)}` : ""}</li>`).join("")}</ul>
     <h3>Mundo</h3>
-    <div>Modo observador · seed ${world.seed} · ${world.residents.length} pessoas · ${world.procedural.resources.length} pontos de recurso</div>
+    <div>Modo observador · seed ${world.seed} · ${aliveResidents.length} pessoas vivas (${childCount} menores de 16 · ${deathCount} mortes registradas) · ${world.procedural.resources.length} pontos de recurso</div>
     <div class="muted">1× = 1 minuto simulado por segundo real</div>
   `;
   events.innerHTML = world.events.slice(0, 5)
@@ -183,7 +189,12 @@ function syncWorld(nextWorld: WorldState) {
 
   for (const resident of world.residents) {
     const cityVisual = ensureWorker(cityWorkers, resident, cityScene);
-    cityVisual.group.visible = resident.location === "city" || resident.location === "plaza";
+    cityVisual.group.visible = resident.alive && (resident.location === "city" || resident.location === "plaza");
+    if (!resident.alive) {
+      const interiorVisual = interiorWorkerVisuals.get(resident.id);
+      if (interiorVisual) interiorVisual.group.visible = false;
+      continue;
+    }
     pushPositionSample(`city:${resident.id}`, resident);
 
     if (selectedFactory && resident.location === "factory" && resident.jobFactoryId === selectedFactory.id) {
