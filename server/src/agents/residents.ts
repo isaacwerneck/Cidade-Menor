@@ -1,4 +1,5 @@
 import { cityLayout, factoryDoor, houseDoor, machineSlot } from "../../../shared/layout";
+import { canWork, initialHealthForAge, lifespanForId } from "../../../shared/life";
 import type {
   DestinationKind, Personality, Position, Resident, WorldState,
 } from "../../../shared/types";
@@ -21,13 +22,18 @@ const people: { name: string; color: number; personality: Personality }[] = [
   { name: "Enzo", color: 0xe57373, personality: { diligence: .7, laziness: .36, sociability: .62, ambition: .6, sleepHour: 23.2, wakeHour: 7.2 } },
 ];
 
+/** Idades iniciais variadas (todos adultos trabalhadores nesta fundação). */
+const initialAges = [24, 31, 19, 42, 27, 35, 22, 38, 29, 45, 26, 33];
+
 export function createResidents(): Resident[] {
   return people.map((person, index) => {
     const house = cityLayout.houses[Math.floor(index / 2)];
     const factory = cityLayout.factories[Math.floor(index / 2)];
     const door = houseDoor(house);
+    const ageYears = initialAges[index] ?? 25;
+    const id = `resident-${index + 1}`;
     return {
-      id: `resident-${index + 1}`,
+      id,
       name: person.name,
       color: person.color,
       homeId: house.id,
@@ -52,6 +58,11 @@ export function createResidents(): Resident[] {
       lastWorkDay: 0,
       skippedWorkDays: 0,
       workedTicksToday: 0,
+      // Nascimento recuado para a idade inicial já valer no dia 1 do mundo.
+      birthDay: 1 - ageYears * 365 - ((index * 53) % 365),
+      ageYears,
+      health: initialHealthForAge(ageYears),
+      lifespanYears: lifespanForId(id),
     };
   });
 }
@@ -84,6 +95,11 @@ function decayNeeds(world: WorldState, resident: Resident) {
   needs.hunger = clamp(needs.hunger);
   needs.fun = clamp(needs.fun);
   needs.social = clamp(needs.social);
+  // Saúde segue as necessidades (máx. ~±10/dia) e declina devagar após os 60.
+  const averageNeed = (needs.energy + needs.hunger + needs.fun + needs.social) / 4;
+  let healthDelta = Math.max(-0.002, Math.min(0.002, (averageNeed - 65) * 0.00005));
+  if (resident.ageYears >= 60) healthDelta -= (resident.ageYears - 59) * 0.000002;
+  resident.health = clamp(resident.health + healthDelta);
   updateHappiness(resident);
 }
 
@@ -117,7 +133,7 @@ function chooseAction(world: WorldState, resident: Resident, log: (message: stri
   const isSleepTime = p.sleepHour < 12
     ? hour < p.wakeHour || hour >= p.sleepHour + 12
     : hour >= p.sleepHour || hour < p.wakeHour;
-  const isWorkTime = hour >= 8 && hour < 17;
+  const isWorkTime = hour >= 8 && hour < 17 && canWork(resident.ageYears);
 
   const scores: { action: DestinationKind; score: number }[] = [
     {
@@ -254,7 +270,7 @@ export function tickResidents(world: WorldState, log: (message: string) => void)
     }
 
     if (resident.state === "working") {
-      if (hour >= 17 || resident.needs.energy < 14 || resident.needs.hunger < 16 || (hour >= 12 && hour < 13 && resident.needs.hunger < 52)) {
+      if (!canWork(resident.ageYears) || hour >= 17 || resident.needs.energy < 14 || resident.needs.hunger < 16 || (hour >= 12 && hour < 13 && resident.needs.hunger < 52)) {
         resident.state = "walking";
         resident.destination = resident.needs.energy < 20 ? "sleep" : "leisure";
         resident.path = [{ x: 0, z: 4.7 }];

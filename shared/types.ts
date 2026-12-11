@@ -50,6 +50,14 @@ export interface Resident {
   lastWorkDay: number;
   skippedWorkDays: number;
   workedTicksToday: number;
+  /** Dia absoluto do mundo em que nasceu (pode ser negativo em mundos antigos). */
+  birthDay: number;
+  /** Idade completa em anos simulados, recalculada a cada aniversário. */
+  ageYears: number;
+  /** Saúde 0–100: responde às necessidades e declina com a idade avançada. */
+  health: number;
+  /** Expectativa de vida determinística desta pessoa, em anos. */
+  lifespanYears: number;
 }
 
 export interface Machine {
@@ -81,13 +89,17 @@ export interface WorldEvent {
 }
 
 export interface WorldState {
-  version: 3;
+  version: 4;
   mode: "observer";
   seed: number;
   layoutVersion?: number;
   procedural: ProceduralWorld;
   tick: number;
+  /** Contador absoluto de dias desde o início do mundo (dia 1 = 01/01 do ano 1). */
   day: number;
+  /** Ano e mês do calendário, derivados de `day` (ver shared/calendar.ts). */
+  year: number;
+  month: number;
   minuteOfDay: number;
   paused: boolean;
   speed: 1 | 2 | 4 | 6;

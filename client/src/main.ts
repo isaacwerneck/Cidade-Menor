@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import "./style.css";
 import { cityLayout, type FactoryLayout } from "../../shared/layout";
+import { dateFromAbsoluteDay, MONTH_NAMES, seasonForMonth } from "../../shared/calendar";
+import { stageForAge } from "../../shared/life";
 import { itemNames, type Factory, type ItemId, type Resident, type WorldState } from "../../shared/types";
 import { createCity } from "./city/createCity";
 import { createFactoryInterior } from "./interior/createFactoryInterior";
@@ -114,13 +116,14 @@ function renderDetails() {
     ? world.residents.filter((resident) => resident.jobFactoryId === selectedFactory!.id)
     : [...world.residents].sort((a, b) => a.happiness - b.happiness).slice(0, 5);
 
+  const date = dateFromAbsoluteDay(world.day);
   details.innerHTML = `
     <h2>${selectedFactory ? selectedFactory.name : "Resumo da cidade"}</h2>
-    <div>Dia ${world.day} · ${formatTime(world.minuteOfDay)} · felicidade média ${averageHappiness}</div>
+    <div>Ano ${date.year} · ${MONTH_NAMES[date.month - 1]} · ${seasonForMonth(date.month)} · dia ${date.dayOfMonth} (${formatTime(world.minuteOfDay)}) · felicidade média ${averageHappiness}</div>
     ${factory ? `<div><strong>${factory.name}</strong>: R$ ${Math.round(factory.money)} · ${factory.status}</div>
     <div class="muted">${inventoryText(factory)}</div>` : ""}
     <h3>${selectedFactory ? "Empregados" : "Quem precisa de atenção"}</h3>
-    <ul>${residents.map((resident) => `<li><strong>${resident.name}</strong> · felicidade ${resident.happiness} · ${resident.thought}</li>`).join("")}</ul>
+    <ul>${residents.map((resident) => `<li><strong>${resident.name}</strong> · ${resident.ageYears} anos (${stageForAge(resident.ageYears)}) · saúde ${Math.round(resident.health)} · felicidade ${resident.happiness} · ${resident.thought}</li>`).join("")}</ul>
     <h3>Mundo</h3>
     <div>Modo observador · seed ${world.seed} · ${world.residents.length} pessoas · ${world.procedural.resources.length} pontos de recurso</div>
     <div class="muted">1× = 1 minuto simulado por segundo real</div>
@@ -160,9 +163,11 @@ function syncWorld(nextWorld: WorldState) {
   world = nextWorld;
   pauseButton.textContent = world.paused ? "Continuar" : "Pausar";
   speedButton.textContent = `Velocidade ${world.speed}×`;
+  const statusDate = dateFromAbsoluteDay(world.day);
+  const statusLabel = `ano ${statusDate.year} · ${MONTH_NAMES[statusDate.month - 1]} · ${formatTime(world.minuteOfDay)}`;
   status.textContent = selectedFactory
-    ? `dentro de ${selectedFactory.name} · dia ${world.day} ${formatTime(world.minuteOfDay)}`
-    : `dia ${world.day} · ${formatTime(world.minuteOfDay)} · observando o mundo`;
+    ? `dentro de ${selectedFactory.name} · ${statusLabel}`
+    : `${statusLabel} · observando o mundo`;
 
   if (citySeed !== world.seed) {
     citySeed = world.seed;

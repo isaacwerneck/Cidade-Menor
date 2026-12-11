@@ -40,6 +40,7 @@ Um comando sobe três coisas:
 - A cidade roda sozinha no servidor e salva em `data/world.json`.
 - Clique numa fábrica para entrar no interior; `Esc` ou a porta verde volta para a cidade.
 - Moradores têm nome, barra de felicidade, casa, emprego, personalidade, energia, fome, diversão e vida social.
+- Cada pessoa tem idade, estágio de vida (criança → idoso), saúde e expectativa de vida; faz aniversário, se aposenta aos 65 e o calendário mostra ano, mês e estação. Save v4 migra o save v3 sem apagar a cidade.
 - Alguns moradores preguiçosos podem matar o trabalho, principalmente cansados ou infelizes.
 - Fábricas compram insumos umas das outras, produzem por receitas e vendem produtos finais.
 - Mundo procedural com seed, recursos naturais, lotes vazios e casas de tamanhos/cores diferentes.

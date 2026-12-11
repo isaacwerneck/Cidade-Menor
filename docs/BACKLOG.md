@@ -17,8 +17,12 @@
 - [x] Desenho inicial em `docs/SIMULADOR-CIDADE.md`
 - [x] Requisitos funcionais/não funcionais em `docs/REQUISITOS.md`
 - [x] Fase 0 inicial — observador, seed, recursos, lotes e save v3
-- [ ] Fase 0 restante — pathfinding em grade/grafo e migração de saves futuros
+- [ ] Fase 0 restante — pathfinding em grade/grafo (migração de saves futuros: feita na v0.5.0, v3→v4)
 - [ ] Fase 1 — vida, escola, faculdade e mercado de trabalho
+  - [x] Calendário ano/mês/estação e aniversários (v0.5.0)
+  - [x] Idade, estágio de vida, saúde e aposentadoria aos 65 (v0.5.0)
+  - [ ] Nascimento, família e morte
+  - [ ] Escola, faculdade e profissões
 - [ ] Fase 2 — casa, família e população
 - [ ] Fase 3 — construção e expansão
 - [ ] Fase 4 — economia completa, governo e eleições
