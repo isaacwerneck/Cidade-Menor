@@ -139,6 +139,224 @@ export function presumedSchoolDays(ageYears: number): number {
   return 4380; // adulto da população inicial: já passou pela escola no passado do mundo
 }
 
+// --- Escola que cresce e faculdade blindada (Fase D, PLANO-FINAL §7.4–7.5) ---
+
+/** Alunos por sala de aula (Fase D): a turma lota quando passa disto. */
+export const SCHOOL_ROOM_CAPACITY = 12;
+
+/** Capacidade da escola: salas × alunos por sala. */
+export function schoolCapacityFor(rooms: number): number {
+  return Math.max(0, Math.floor(rooms)) * SCHOOL_ROOM_CAPACITY;
+}
+
+/** Matérias da faculdade (Fase D, §7.5 — lista aprovada no plano §11.6):
+ *  matemática, língua, ciências, história e técnica/ofício. */
+export type SubjectId = "matematica" | "lingua" | "ciencias" | "historia" | "tecnica";
+
+export const COLLEGE_SUBJECTS: SubjectId[] = [
+  "matematica", "lingua", "ciencias", "historia", "tecnica",
+];
+
+export const COLLEGE_SUBJECT_LABELS: Record<SubjectId, string> = {
+  matematica: "matemática",
+  lingua: "língua",
+  ciencias: "ciências",
+  historia: "história",
+  tecnica: "técnica/ofício",
+};
+
+/** Professor de faculdade (Fase D, blindagem §7.5): adulto com habilidade
+ *  de ensino E faculdade concluída. Sem ele, a matéria não abre — e o HUD
+ *  diz "aguardando professor de X". Nunca se inventa professor. */
+export interface CollegeTeacherCandidate {
+  id: string;
+  alive: boolean;
+  ageYears: number;
+  skills: readonly string[];
+  higherTrack: HigherTrack;
+  higherDays: number;
+}
+
+export function canTeachCollegeSubject(candidate: CollegeTeacherCandidate): boolean {
+  return candidate.alive
+    && candidate.ageYears >= 18
+    && candidate.ageYears < RETIREMENT_AGE
+    && candidate.skills.includes("ensino")
+    && candidate.higherTrack === "faculdade"
+    && isHigherEdCompleted("faculdade", candidate.higherDays);
+}
+
+/**
+ * Atribuição de professores às matérias (Fase D): os candidatos elegíveis,
+ * ordenados por id, pegam as matérias na ordem do catálogo — um professor
+ * por matéria, sem repetir professor nem matéria. Matéria sem professor
+ * fica fora do mapa (não abre). Puro e determinístico.
+ */
+export function assignCollegeSubjects(
+  candidates: readonly CollegeTeacherCandidate[],
+): Partial<Record<SubjectId, string>> {
+  const eligible = candidates
+    .filter((candidate) => canTeachCollegeSubject(candidate))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const assigned: Partial<Record<SubjectId, string>> = {};
+  for (let index = 0; index < COLLEGE_SUBJECTS.length && index < eligible.length; index += 1) {
+    assigned[COLLEGE_SUBJECTS[index]] = eligible[index].id;
+  }
+  return assigned;
+}
+
+/** Matérias abertas: as que têm professor atribuído. */
+export function openCollegeSubjects(
+  teachers: Partial<Record<SubjectId, string>>,
+): SubjectId[] {
+  return COLLEGE_SUBJECTS.filter((subject) => teachers[subject] !== undefined);
+}
+
+/** Texto do HUD para uma matéria fechada (Fase D, §7.5). */
+export function collegeWaitingLabel(subject: SubjectId): string {
+  return `aguardando professor de ${COLLEGE_SUBJECT_LABELS[subject]}`;
+}
+
+// --- Catálogo maior de profissões (Fase D, PLANO-FINAL §7.7) ---
+
+/**
+ * Profissão nomeada (Fase D): além dos 5 níveis do `professionFor`
+ * (ajudante/operador/técnico/especialista/pedreiro — o sistema de níveis
+ * que move o mercado de trabalho, as provas e os salários), cada pessoa
+ * tem um ofício pelo que ela sabe fazer: a habilidade principal + a
+ * escolaridade exigida. O `professionFor` NÃO foi reescrito: o nível
+ * continua derivando só da escolaridade (é ele que decide quem atende a
+ * qual posto); o catálogo nomeado é uma camada aditiva — `namedProfessionFor`
+ * — usada para vagas que exigem o ofício (professor da escola, médico do
+ * posto, professor da faculdade) e para o HUD. Reescrever o `professionFor`
+ * para devolver ofícios quebraria os níveis (PROFESSION_TIERS, provas,
+ * salários e todos os testes do mercado de trabalho), então o catálogo
+ * vive ao lado, sem tocar no nível.
+ */
+export type NamedProfessionId =
+  | "professor" | "medico" | "enfermeiro" | "fazendeiro" | "lenhador"
+  | "padeiro" | "vendedor" | "cozinheiro" | "artesao" | "engenheiro" | "contador";
+
+export const NAMED_PROFESSION_LABELS: Record<NamedProfessionId, string> = {
+  professor: "professor(a)",
+  medico: "médico(a)",
+  enfermeiro: "enfermeiro(a)",
+  fazendeiro: "fazendeiro(a)",
+  lenhador: "lenhador(a)",
+  padeiro: "padeiro(a)",
+  vendedor: "vendedor(a)",
+  cozinheiro: "cozinheiro(a)",
+  artesao: "artesão/artesã",
+  engenheiro: "engenheiro(a)",
+  contador: "contador(a)",
+};
+
+/** Nível do ofício nomeado no sistema de níveis (para salário e prova). */
+export const NAMED_PROFESSION_TIERS: Record<NamedProfessionId, number> = {
+  professor: 2,
+  medico: 3,
+  enfermeiro: 2,
+  fazendeiro: 1,
+  lenhador: 1,
+  padeiro: 1,
+  vendedor: 1,
+  cozinheiro: 1,
+  artesao: 1,
+  engenheiro: 3,
+  contador: 2,
+};
+
+export const namedProfessionTierFor = (profession: NamedProfessionId) =>
+  NAMED_PROFESSION_TIERS[profession];
+
+/** Requisito de cada ofício: habilidade + escolaridade mínima (§3.1). */
+export interface NamedProfessionRequirement {
+  /** Habilidades aceitas (qualquer uma serve); a primeira é a principal. */
+  skills: string[];
+  /** Escolaridade mínima exigida. */
+  education: EducationLevelName;
+  /** Trilha superior exigida (quando há): tem que estar concluída. */
+  higher?: Exclude<HigherTrack, "nenhum">;
+}
+
+export const NAMED_PROFESSION_REQUIREMENTS: Record<NamedProfessionId, NamedProfessionRequirement> = {
+  professor: { skills: ["ensino"], education: "concluido" },
+  medico: { skills: ["saude"], education: "concluido", higher: "faculdade" },
+  enfermeiro: { skills: ["saude"], education: "concluido", higher: "tecnico" },
+  fazendeiro: { skills: ["agricultura"], education: "fundamental" },
+  lenhador: { skills: ["extracao"], education: "fundamental" },
+  padeiro: { skills: ["panificacao"], education: "fundamental" },
+  vendedor: { skills: ["vendas", "atendimento"], education: "fundamental" },
+  cozinheiro: { skills: ["culinaria"], education: "fundamental" },
+  artesao: { skills: ["marcenaria", "carpintaria"], education: "fundamental" },
+  engenheiro: { skills: ["operar-usina", "carpintaria"], education: "concluido", higher: "faculdade" },
+  contador: { skills: ["estoque", "vendas"], education: "concluido", higher: "tecnico" },
+};
+
+const EDUCATION_RANK: Record<EducationLevelName, number> = {
+  nenhum: 0,
+  fundamental: 1,
+  medio: 2,
+  concluido: 3,
+};
+
+/** A pessoa atende ao requisito deste ofício (habilidade + escolaridade)? */
+export function meetsNamedProfessionRequirement(
+  profession: NamedProfessionId,
+  state: {
+    skills: readonly string[];
+    educationLevel: EducationLevelName;
+    higherTrack: HigherTrack;
+    higherDays: number;
+  },
+): boolean {
+  const requirement = NAMED_PROFESSION_REQUIREMENTS[profession];
+  if (!requirement.skills.some((skill) => state.skills.includes(skill))) return false;
+  if (EDUCATION_RANK[state.educationLevel] < EDUCATION_RANK[requirement.education]) return false;
+  if (requirement.higher && !isHigherEdCompleted(requirement.higher, state.higherDays)) return false;
+  if (requirement.higher && state.higherTrack !== requirement.higher) return false;
+  return true;
+}
+
+/**
+ * Ofício nomeado da pessoa (Fase D): pela habilidade PRINCIPAL (a primeira
+ * da lista de habilidades, no máximo 3 por pessoa) + escolaridade. A ordem
+ * de checagem resolve os empates do kit: quem tem panificação é padeiro
+ * antes de cozinheiro; saúde com faculdade é médico, com técnico é
+ * enfermeiro; ensino é professor; operar-usina com faculdade é engenheiro.
+ * Sem habilidade que vire ofício (ou sem a escolaridade exigida), null —
+ * a pessoa segue só com o nível (ajudante/operador/...).
+ */
+export function namedProfessionFor(state: {
+  skills: readonly string[];
+  educationLevel: EducationLevelName;
+  higherTrack: HigherTrack;
+  higherDays: number;
+}): NamedProfessionId | null {
+  if (state.skills.length === 0) return null;
+  const primary = state.skills[0];
+  const qualified = (profession: NamedProfessionId) =>
+    meetsNamedProfessionRequirement(profession, state);
+  switch (primary) {
+    case "ensino": return qualified("professor") ? "professor" : null;
+    case "saude":
+      if (qualified("medico")) return "medico";
+      if (qualified("enfermeiro")) return "enfermeiro";
+      return null;
+    case "agricultura": return qualified("fazendeiro") ? "fazendeiro" : null;
+    case "extracao": return qualified("lenhador") ? "lenhador" : null;
+    case "panificacao": return qualified("padeiro") ? "padeiro" : null;
+    case "culinaria": return qualified("cozinheiro") ? "cozinheiro" : null;
+    case "vendas": case "atendimento": return qualified("vendedor") ? "vendedor" : null;
+    case "marcenaria": case "carpintaria":
+      if (qualified("engenheiro")) return "engenheiro";
+      return qualified("artesao") ? "artesao" : null;
+    case "operar-usina": return qualified("engenheiro") ? "engenheiro" : null;
+    case "estoque": return qualified("contador") ? "contador" : null;
+    default: return null;
+  }
+}
+
 // --- Moradia: sair da casa dos pais (v0.8.0, Fase 2) ---
 
 export const LEAVE_HOME_MIN_AGE = 18;
@@ -205,6 +423,45 @@ export interface Appearance {
   accessory: number;
   /** Escala de altura 0,92–1,08 derivada do id. */
   heightScale: number;
+  /** Corte de cabelo do kit da Fase E (capacete, não esfera). */
+  haircut: HaircutId;
+  /** Porte do corpo: magro, médio ou forte (muda a largura do tronco). */
+  build: BuildId;
+}
+
+/** Cortes de cabelo do kit (Fase E, §8.2): cada um é uma malha-capacete
+ *  própria que veste o crânio por fora, com volume próprio. */
+export type HaircutId = "curto" | "medio" | "longo" | "coque" | "careca" | "grisalho";
+
+export const HAIRCUT_LABELS: Record<HaircutId, string> = {
+  curto: "curto",
+  medio: "médio",
+  longo: "longo",
+  coque: "coque",
+  careca: "careca",
+  grisalho: "grisalho",
+};
+
+/** Porte do corpo. */
+export type BuildId = "magro" | "medio" | "forte";
+
+export const BUILD_LABELS: Record<BuildId, string> = {
+  magro: "magro",
+  medio: "médio",
+  forte: "forte",
+};
+
+/** Corte determinístico por pessoa: 60+ vira grisalho (regra antiga do
+ *  cabelo cinza vira corte); criança quase nunca é careca nem de coque. */
+export function haircutForId(id: string, ageYears: number): HaircutId {
+  if (ageYears >= 60) return "grisalho";
+  const roll = hashString(`${id}:haircut`) % 10;
+  if (ageYears < 13) return roll < 5 ? "curto" : roll < 8 ? "medio" : "longo";
+  if (roll < 4) return "curto";
+  if (roll < 6) return "medio";
+  if (roll < 8) return "longo";
+  if (roll < 9) return sexForId(id) === "F" ? "coque" : "curto";
+  return "careca";
 }
 
 /**
@@ -219,6 +476,35 @@ export function appearanceForId(id: string): Appearance {
     hairColor: (h >>> 3) % 6,
     accessory: (h >>> 6) % 4,
     heightScale: 0.92 + ((h >>> 9) % 17) / 100,
+    haircut: haircutForId(id, 30),
+    build: (["magro", "medio", "forte"] as const)[(h >>> 12) % 3],
+  };
+}
+
+/**
+ * Herança de traços (Fase E, §8.2): o filho herda pele e cabelo dos pais
+ * com variação — tom de pele é a média dos pais ±1 passo, cor de cabelo é
+ * a de um dos pais (ou a mistura ±1) e o porte segue um dos pais. Sem pais
+ * conhecidos, cai na aparência determinística do id. A variação vem do id
+ * do filho, então o mesmo filho sempre herda os mesmos traços.
+ */
+export function inheritedAppearanceForId(
+  id: string,
+  ageYears: number,
+  parents: readonly Appearance[],
+): Appearance {
+  const base = appearanceForId(id);
+  if (parents.length === 0) return { ...base, haircut: haircutForId(id, ageYears) };
+  const variation = (hashString(`${id}:inherit`) % 3) - 1; // -1, 0 ou +1
+  const skinAvg = parents.reduce((sum, parent) => sum + parent.skinTone, 0) / parents.length;
+  const hairAvg = parents.reduce((sum, parent) => sum + parent.hairColor, 0) / parents.length;
+  const clamp = (value: number, max: number) => Math.max(0, Math.min(max, Math.round(value)));
+  return {
+    ...base,
+    skinTone: clamp(skinAvg + variation, 4),
+    hairColor: clamp(hairAvg + (variation === 0 ? 0 : variation), 5),
+    build: parents[hashString(`${id}:inherit-build`) % parents.length].build,
+    haircut: haircutForId(id, ageYears),
   };
 }
 
@@ -534,6 +820,26 @@ export const OUTFIT_TOP_COLORS = 8;
 export const OUTFIT_BOTTOM_COLORS = 8;
 export const OUTFIT_SHOE_COLORS = 6;
 
+/** Peça de cima do kit (Fase E): cada tipo é uma malha própria. */
+export type TopKind = "camiseta" | "camisa" | "vestido" | "uniforme" | "moletom";
+/** Peça de baixo do kit. */
+export type BottomKind = "calca" | "shorts" | "saia" | "jeans";
+/** Sapato do kit: volume no pé, não caixa dentro da perna. */
+export type ShoeKind = "tenis" | "sapato" | "bota" | "sandália";
+/** Casaco do kit: camada extra, maior que a camisa. */
+export type CoatKind = "nenhum" | "jaqueta" | "casaco" | "colete";
+/** Chapéu do kit como peça (o acessório 1/2 antigo vira peça aqui). */
+export type HatKind = "nenhum" | "bone" | "chapeu" | "touca";
+/** Estampa do kit. */
+export type OutfitPattern = "liso" | "listras" | "xadrez" | "bolinhas";
+
+export const OUTFIT_TOP_KINDS: TopKind[] = ["camiseta", "camisa", "vestido", "uniforme", "moletom"];
+export const OUTFIT_BOTTOM_KINDS: BottomKind[] = ["calca", "shorts", "saia", "jeans"];
+export const OUTFIT_SHOE_KINDS: ShoeKind[] = ["tenis", "sapato", "bota", "sandália"];
+export const OUTFIT_COAT_KINDS: CoatKind[] = ["nenhum", "jaqueta", "casaco", "colete"];
+export const OUTFIT_HAT_KINDS: HatKind[] = ["nenhum", "bone", "chapeu", "touca"];
+export const OUTFIT_PATTERNS: OutfitPattern[] = ["liso", "listras", "xadrez", "bolinhas"];
+
 export interface Outfit {
   /** Índice 0–7 na paleta de parte de cima do cliente. */
   top: number;
@@ -547,6 +853,13 @@ export interface Outfit {
   wearDays: number;
   /** Quantas vezes a pessoa já trocou de conjunto (0 = o primeiro). */
   generation: number;
+  /** Kit da Fase E: peças, casaco, chapéu e estampa do conjunto. */
+  topKind: TopKind;
+  bottomKind: BottomKind;
+  shoeKind: ShoeKind;
+  coat: CoatKind;
+  hat: HatKind;
+  pattern: OutfitPattern;
 }
 
 export interface OutfitContext {
@@ -574,6 +887,25 @@ export function outfitForId(id: string, generation: number, context: OutfitConte
   }
   const qualityRoll = (h >>> 16) % 10;
   const quality: OutfitQuality = qualityRoll < 5 ? "simples" : qualityRoll < 9 ? "boa" : "fina";
+  // Kit da Fase E: peça de cima/baixo/sapato por estilo (trabalho usa
+  // uniforme, escolar usa camiseta+calça, festa pode usar vestido/saia),
+  // casaco em ~1/3 dos conjuntos, chapéu em ~1/4, estampa em ~1/2.
+  const topKind: TopKind = style === "trabalho" ? "uniforme"
+    : style === "festa" && (h >>> 18) % 3 === 0 ? "vestido"
+    : style === "esportivo" ? "moletom"
+    : (h >>> 18) % 3 === 0 ? "camisa" : "camiseta";
+  const bottomKind: BottomKind = topKind === "vestido" ? "saia"
+    : style === "esportivo" ? "shorts"
+    : (h >>> 20) % 4 === 0 ? "jeans" : "calca";
+  const shoeKind: ShoeKind = style === "esportivo" || style === "escolar" ? "tenis"
+    : style === "social" || style === "festa" ? "sapato"
+    : (h >>> 22) % 5 === 0 ? "bota" : (h >>> 22) % 5 === 1 ? "sandália" : "tenis";
+  const coat: CoatKind = (h >>> 24) % 3 === 0
+    ? (["jaqueta", "casaco", "colete"] as const)[(h >>> 26) % 3] : "nenhum";
+  const hat: HatKind = (h >>> 28) % 4 === 0
+    ? (["bone", "chapeu", "touca"] as const)[(h >>> 29) % 3] : "nenhum";
+  const pattern: OutfitPattern = (h >>> 30) % 2 === 0 ? "liso"
+    : OUTFIT_PATTERNS[1 + ((h >>> 31) % 3)];
   return {
     top: h % OUTFIT_TOP_COLORS,
     bottom: (h >>> 3) % OUTFIT_BOTTOM_COLORS,
@@ -582,6 +914,12 @@ export function outfitForId(id: string, generation: number, context: OutfitConte
     quality,
     wearDays: 0,
     generation,
+    topKind,
+    bottomKind,
+    shoeKind,
+    coat,
+    hat,
+    pattern,
   };
 }
 
@@ -607,6 +945,44 @@ export function outfitCost(outfit: Outfit): number {
 /** Desgaste presumido na migração de saves antigos (0–364 dias, por id). */
 export function presumedOutfitWearDays(id: string): number {
   return hashString(`${id}:outfit-wear`) % 365;
+}
+
+/**
+ * Normaliza o conjunto guardado no save (correção pós-revisão da Fase F):
+ * saves criados antes do kit da Fase E guardam só `top/bottom/shoes` +
+ * `style/quality/wearDays/generation` — sem `topKind/bottomKind/shoeKind/
+ * coat/hat/pattern` — e o HUD lia esses campos como `undefined`. Os
+ * campos que faltam são derivados do id + geração (o mesmo conjunto que
+ * `outfitForId` geraria); os campos presentes no save são preservados
+ * (cor, estilo, qualidade e desgaste não mudam na migração).
+ */
+export function normalizeOutfit(
+  raw: unknown,
+  id: string,
+  context: OutfitContext,
+): Outfit {
+  const saved = (raw && typeof raw === "object" ? raw : {}) as Partial<Outfit>;
+  const generation = typeof saved.generation === "number" && saved.generation >= 0
+    ? Math.floor(saved.generation) : 0;
+  const derived = outfitForId(id, generation, context);
+  return {
+    ...derived,
+    ...saved,
+    top: typeof saved.top === "number" ? saved.top : derived.top,
+    bottom: typeof saved.bottom === "number" ? saved.bottom : derived.bottom,
+    shoes: typeof saved.shoes === "number" ? saved.shoes : derived.shoes,
+    style: saved.style ?? derived.style,
+    quality: saved.quality ?? derived.quality,
+    wearDays: typeof saved.wearDays === "number" && saved.wearDays >= 0
+      ? Math.floor(saved.wearDays) : presumedOutfitWearDays(id),
+    generation,
+    topKind: saved.topKind ?? derived.topKind,
+    bottomKind: saved.bottomKind ?? derived.bottomKind,
+    shoeKind: saved.shoeKind ?? derived.shoeKind,
+    coat: saved.coat ?? derived.coat,
+    hat: saved.hat ?? derived.hat,
+    pattern: saved.pattern ?? derived.pattern,
+  };
 }
 
 // --- Desempenho, promoção e negociação salarial (v0.19.0, Fase 1 restante) ---
@@ -810,3 +1186,151 @@ export const examPassed = (score: number, required: ProfessionId) =>
 
 /** Passou na prova com limiar ajustado (v0.63.0: reputação da fábrica). */
 export const examPassedAt = (score: number, threshold: number) => score >= threshold;
+
+// --- Proporções por idade e perfil de animação (Fase E, §8.2) ---
+
+/** Faixa etária do boneco: altura e proporções próprias, não só scale.y. */
+export type AgeGroup = "crianca" | "adolescente" | "adulto" | "idoso";
+
+export function ageGroupForAge(ageYears: number): AgeGroup {
+  if (ageYears < 13) return "crianca";
+  if (ageYears < 18) return "adolescente";
+  if (ageYears < 65) return "adulto";
+  return "idoso";
+}
+
+export interface BodyProportions {
+  /** Altura total em metros. */
+  height: number;
+  /** Raio da cabeça em metros. */
+  headRadius: number;
+  /** Altura do quadril (pivô das pernas) em metros. */
+  hipHeight: number;
+  /** Altura do ombro (pivô dos braços) em metros. */
+  shoulderHeight: number;
+  /** Meia-largura do tronco em metros (por porte). */
+  torsoHalfWidth: number;
+  /** Altura do tronco em metros. */
+  torsoHeight: number;
+  /** Profundidade do tronco em metros. */
+  torsoDepth: number;
+  /** Comprimento da perna (quadril→tornozelo) em metros. */
+  legLength: number;
+  /** Comprimento do braço (ombro→pulso) em metros. */
+  armLength: number;
+  /** Raio da perna / do braço em metros. */
+  legRadius: number;
+  armRadius: number;
+}
+
+/**
+ * Proporções por idade e porte, em metros reais (escala única 1u = 1 m).
+ * Criança tem cabeça proporcionalmente maior e pernas mais curtas; idoso
+ * é um pouco mais baixo e curvado (ombro 3 cm mais baixo); adolescente
+ * fica entre criança e adulto. O porte alarga/estreita o tronco em ±15%.
+ */
+export function proportionsForAge(ageYears: number, build: BuildId = "medio"): BodyProportions {
+  const group = ageGroupForAge(ageYears);
+  const base: Record<AgeGroup, Omit<BodyProportions, "torsoHalfWidth">> = {
+    crianca: { height: 1.15, headRadius: 0.115, hipHeight: 0.55, shoulderHeight: 0.98, torsoHeight: 0.38, torsoDepth: 0.16, legLength: 0.5, armLength: 0.42, legRadius: 0.055, armRadius: 0.045 },
+    adolescente: { height: 1.55, headRadius: 0.115, hipHeight: 0.78, shoulderHeight: 1.32, torsoHeight: 0.48, torsoDepth: 0.19, legLength: 0.72, armLength: 0.58, legRadius: 0.065, armRadius: 0.05 },
+    adulto: { height: 1.72, headRadius: 0.12, hipHeight: 0.88, shoulderHeight: 1.47, torsoHeight: 0.52, torsoDepth: 0.21, legLength: 0.82, armLength: 0.64, legRadius: 0.075, armRadius: 0.055 },
+    idoso: { height: 1.64, headRadius: 0.12, hipHeight: 0.84, shoulderHeight: 1.38, torsoHeight: 0.5, torsoDepth: 0.21, legLength: 0.78, armLength: 0.62, legRadius: 0.07, armRadius: 0.05 },
+  };
+  const picked = base[group];
+  const widthFactor = build === "magro" ? 0.85 : build === "forte" ? 1.15 : 1;
+  return { ...picked, torsoHalfWidth: 0.16 * widthFactor };
+}
+
+/** Gesto de trabalho por profissão (Fase E): o que os braços fazem. */
+export type WorkGesture = "martelar" | "assar" | "ensinar" | "cuidar" | "vender" | "colher" | "operar" | "geral";
+
+export function workGestureForProfession(profession: ProfessionId): WorkGesture {
+  switch (profession) {
+    case "pedreiro": return "martelar";
+    case "tecnico": return "operar";
+    case "especialista": return "ensinar";
+    default: return "geral";
+  }
+}
+
+/** Modo de animação do boneco (Fase E, §8.2.5). */
+export type AnimationMode = "parado" | "andar" | "carregar" | "trabalhar" | "cansado";
+
+export interface AnimationProfile {
+  /** Passos por segundo ao andar. */
+  stepFrequency: number;
+  /** Amplitude do balanço de braços/pernas (radianos). */
+  swing: number;
+  /** Braços à frente (carregar) em radianos. */
+  armForward: number;
+  /** Ombros caídos / tronco curvado (cansado) em radianos. */
+  droop: number;
+  /** Gesto de trabalho, quando o modo é trabalhar. */
+  gesture: WorkGesture;
+}
+
+/**
+ * Perfil de animação por idade, estado e energia: criança anda com passo
+ * curto e rápido; carregar é mais lento com os braços à frente; cansado
+ * (energia < 30) cai os ombros e encurta o passo; trabalhar usa o gesto
+ * da profissão. Sem "boneco rígido deslizando": parado ainda respira.
+ */
+export function animationProfileFor(
+  ageYears: number,
+  mode: AnimationMode,
+  energy: number,
+  profession: ProfessionId = "ajudante",
+): AnimationProfile {
+  const group = ageGroupForAge(ageYears);
+  const child = group === "crianca";
+  const tired = energy < 30 || mode === "cansado";
+  const base: AnimationProfile = {
+    stepFrequency: child ? 2.6 : group === "idoso" ? 1.4 : 1.9,
+    swing: child ? 0.55 : group === "idoso" ? 0.45 : 0.72,
+    armForward: 0,
+    droop: 0,
+    gesture: workGestureForProfession(profession),
+  };
+  if (mode === "carregar") {
+    return { ...base, stepFrequency: base.stepFrequency * 0.75, swing: base.swing * 0.5, armForward: 1.05 };
+  }
+  if (mode === "trabalhar") return { ...base, stepFrequency: 0, swing: 0 };
+  if (tired) {
+    return { ...base, stepFrequency: base.stepFrequency * 0.8, swing: base.swing * 0.6, droop: 0.16 };
+  }
+  return base;
+}
+
+/**
+ * Assinatura visual de uma pessoa (Fase E, teste de identidade): tudo o
+ * que distingue um morador de outro à distância — proporções, pele,
+ * cabelo/corte, porte, peças, cores, estampa, casaco e chapéu. Duas
+ * pessoas com a mesma assinatura são indistinguíveis sem ler o nome.
+ */
+export function visualSignatureFor(
+  appearance: Appearance,
+  outfit: Outfit,
+  ageYears: number,
+): string {
+  const proportions = proportionsForAge(ageYears, appearance.build);
+  return [
+    ageGroupForAge(ageYears),
+    proportions.height.toFixed(2),
+    appearance.build,
+    appearance.skinTone,
+    appearance.hairColor,
+    appearance.haircut,
+    appearance.accessory,
+    outfit.topKind,
+    outfit.top,
+    outfit.bottomKind,
+    outfit.bottom,
+    outfit.shoeKind,
+    outfit.shoes,
+    outfit.coat,
+    outfit.hat,
+    outfit.pattern,
+    outfit.style,
+  ].join("|");
+}

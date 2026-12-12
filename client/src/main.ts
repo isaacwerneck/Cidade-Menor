@@ -1,30 +1,31 @@
 import * as THREE from "three";
 import "./style.css";
-import { cityLayout, condominiumUnits, factoryDoor, homeDoor, houseLotById, villageUnits, type FactoryLayout } from "../../shared/layout";
+import { cityLayout, emptyLots, factoryDoor, homeDoor, houseLotById, type FactoryLayout } from "../../shared/layout";
 import {
   clampViewSize, distanceMeters, formatDistance, generateTerrain, terrainAt, travelTimeMinutes, walkingMinutesBetween, viewWidthMeters, zoomLevelForViewSize,
   ISLAND_DEPTH_UNITS, ISLAND_WIDTH_UNITS, TERRAIN_KIND_LABELS, type TerrainGrid,
 } from "../../shared/terrain";
 import { dateFromAbsoluteDay, MONTH_NAMES, seasonForMonth } from "../../shared/calendar";
 import {
-  appearanceForId, canWork, isEnrolledHigherEd, isHigherEdCompleted, meetsProfessionRequirement, outfitNeedsReplacement,
+  appearanceForId, canWork, COLLEGE_SUBJECT_LABELS, collegeWaitingLabel, isEnrolledHigherEd, isHigherEdCompleted, meetsProfessionRequirement, openCollegeSubjects, outfitNeedsReplacement,
   OUTFIT_STYLE_LABELS, performanceBandFor, PROFESSION_LABELS, SHIFT_LABELS, stageForAge,
 } from "../../shared/life";
 import { itemNames, type Factory, type ItemId, type Resident, type WorldState } from "../../shared/types";
+import { BASE_PRICES, carryingThought, economySummaryFor, familyMoneyFor } from "../../shared/economy";
 import {
   DEFAULT_VIEW_OPTIONS, GRAPHICS_QUALITY_LABELS, THEME_LABELS, detailDistanceForQuality, normalizeViewOptions, pixelRatioForQuality, resolveTheme, resolveThemePalette, shadowsEnabledForQuality, themeBlendForHour,
   type GraphicsQuality, type ViewOptions, type ViewTheme,
 } from "../../shared/viewOptions";
 import { ALERT_LABELS, LAND_PRICE_LABELS, LAND_USE_LABELS, WORK_LABELS, alertSummaryFor, focusPlaces, focusTargetForPlace, type FocusPlaceKind } from "../../shared/mapLayers";
-import { applyBoatPosition, applyBuiltHouses, applyDayNight, applyDetailDistance, applyHouseAlerts, applyHouseConditions, applySecondCity, applyTheme, applyVegetationDensity, applyViewLayers, createCity } from "./city/createCity";
-import { CONDO_FEE_PER_MONTH, houseBandFor, houseCapacityFor, houseValueFor, monthlyRentFor, RENOVATION_THRESHOLD } from "../../shared/housing";
+import { applyBoatPosition, applyBuiltHouses, applyDayNight, applyDetailDistance, applyGrowthBuildings, applyHouseAlerts, applyHouseConditions, applyHousingDemandMarkers, applySecondCity, applyShortageMarkers, applyTheme, applyVegetationDensity, applyViewLayers, createCity } from "./city/createCity";
+import { CONDO_FEE_PER_MONTH, growthSummaryFor, houseBandFor, houseCapacityFor, houseValueFor, monthlyRentFor, PROJECT_STAGE_LABELS, RENOVATION_THRESHOLD } from "../../shared/housing";
 import { councilSizeFor, monthlyServicesCostFor, monthlyTaxFor, monthlyUpkeepFor, PRODUCTION_BUILDING_LABELS, REGIONAL_PRODUCTION_ITEMS, SECOND_CITY_SPECIALIZATION_LABELS, settlementFestivalStatusFor, settlementRoadLabelFor, settlementRoadStateFor, settlementSchoolQualityFor, settlementServiceLabelFor, settlementServicesSummaryFor, settlementWorkFor, settlementWorkLabelFor, settlementWorkProgressFor, settlementWorksSummaryFor, specializationTransitionCostFor, specializationTransitionDurationFor, specializationTransitionProgressFor, specializationVoteSummaryFor, topTradeDemandFor } from "../../shared/secondCity";
 import { nextDepartureDay } from "../../shared/trade";
 import { reputationLabelFor } from "../../shared/reputation";
 import { BOAT_LEG_LABELS, boatPositionFor, floatDayFor } from "../../shared/boat";
 import { fogFactorFor, lampGlowFactorFor, rainDropCountFor, weatherForDay, type DayWeather } from "../../shared/weather";
 import { createFactoryInterior } from "./interior/createFactoryInterior";
-import { createWorker, type WorkerVisual } from "./workers/createWorker";
+import { createWorker, lodForDistance, type WorkerVisual } from "./workers/createWorker";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#game")!;
 const status = document.querySelector<HTMLSpanElement>("#status")!;
@@ -61,6 +62,10 @@ const transportCheckbox = document.querySelector<HTMLInputElement>("#layer-trans
 const landPriceCheckbox = document.querySelector<HTMLInputElement>("#layer-landprice")!;
 const worksCheckbox = document.querySelector<HTMLInputElement>("#layer-works")!;
 const alertsCheckbox = document.querySelector<HTMLInputElement>("#layer-alerts")!;
+const shortageCheckbox = document.querySelector<HTMLInputElement>("#layer-shortage")!;
+const housingDemandCheckbox = document.querySelector<HTMLInputElement>("#layer-housing-demand")!;
+const searchInput = document.querySelector<HTMLInputElement>("#search")!;
+const filterSelect = document.querySelector<HTMLSelectElement>("#filter")!;
 const photoButton = document.querySelector<HTMLButtonElement>("#photo")!;
 const photoExitButton = document.querySelector<HTMLButtonElement>("#photo-exit")!;
 const followStopButton = document.querySelector<HTMLButtonElement>("#follow-stop")!;
@@ -165,6 +170,15 @@ let followedResidentId: string | undefined;
 // Seguir veículo (RF-32, v0.49.0): a câmera acompanha o barco de comércio.
 let followBoat = false;
 let photoMode = false;
+// Inspetor de pessoa (Fase F, §9.3): a pessoa inspecionada fica fixada no
+// topo do painel com casa, trabalho, habilidades, dinheiro e o motivo da
+// decisão atual — sem precisar caçar na lista.
+let inspectedResidentId: string | undefined;
+// Busca e filtros (Fase F, §9.3): vivem fora do painel redesenhado (o
+// `#details` é reescrito a cada sincronização e um input lá dentro perderia
+// o foco a cada 250 ms) — o estado fica aqui e o `renderDetails` lê.
+let residentSearch = "";
+let residentFilter = "todos";
 
 function applyShadowsToScene(scene: THREE.Scene, enabled: boolean) {
   scene.traverse((object) => {
@@ -212,6 +226,8 @@ function applyViewOptions() {
   landPriceCheckbox.checked = viewOptions.showLandPrice;
   worksCheckbox.checked = viewOptions.showWorks;
   alertsCheckbox.checked = viewOptions.showAlerts;
+  shortageCheckbox.checked = viewOptions.showShortage;
+  housingDemandCheckbox.checked = viewOptions.showHousingDemand;
   try {
     window.localStorage.setItem(VIEW_OPTIONS_STORAGE_KEY, JSON.stringify(viewOptions));
   } catch {
@@ -255,6 +271,13 @@ let lastInteriorRefresh = 0;
 
 const cityWorkers = new Map<string, WorkerVisual>();
 const interiorWorkerVisuals = new Map<string, WorkerVisual>();
+/** Fade de porta (Fase B, v1.0.0): ao entrar/sair de um edifício, o boneco
+ *  some/aparece com um fade curto na porta (~400 ms) em vez de sumir de
+ *  repente. `entering` = sumindo para dentro; `wasOutside` guarda o estado
+ *  anterior para detectar a travessia da porta a cada sincronização. */
+const doorFades = new Map<string, { start: number; entering: boolean }>();
+const wasOutside = new Map<string, boolean>();
+const DOOR_FADE_MS = 400;
 interface PositionSample {
   time: number;
   position: THREE.Vector3;
@@ -283,7 +306,7 @@ function samplePosition(key: string, renderTime: number) {
   const samples = positionSamples.get(key);
   if (!samples?.length) return undefined;
   if (samples.length === 1 || renderTime <= samples[0].time) {
-    return { position: samples[0].position, moving: samples[0].state === "walking" };
+    return { position: samples[0].position, moving: samples[0].state === "walking", state: samples[0].state };
   }
   for (let index = 1; index < samples.length; index += 1) {
     const next = samples[index];
@@ -294,17 +317,29 @@ function samplePosition(key: string, renderTime: number) {
       return {
         position: previous.position.clone().lerp(next.position, alpha),
         moving: previous.state === "walking" || next.state === "walking",
+        state: next.state,
       };
     }
   }
   const latest = samples[samples.length - 1];
-  return { position: latest.position, moving: latest.state === "walking" };
+  return { position: latest.position, moving: latest.state === "walking", state: latest.state };
+}
+
+/** Modo de animação da Fase E a partir do estado da simulação. */
+function animationModeForState(state: Resident["state"], thought = ""): "parado" | "andar" | "carregar" | "trabalhar" | "cansado" {
+  if (state === "walking") return thought.startsWith("voltando com") ? "carregar" : "andar";
+  if (state === "working" || state === "building" || state === "studying") return "trabalhar";
+  return "parado";
 }
 
 function ensureWorker(map: Map<string, WorkerVisual>, resident: Resident, parent: THREE.Object3D) {
   let visual = map.get(resident.id);
   if (!visual) {
-    visual = createWorker(resident.color, resident.name, appearanceForId(resident.id), resident.outfit);
+    // Fase E: boneco articulado com proporções por idade e profissão
+    // (o gesto de trabalho vem da profissão); a herança de traços dos
+    // pais chega na aparência quando o filho nasce (shared/life.ts).
+    visual = createWorker(resident.color, resident.name, resident.appearance ?? appearanceForId(resident.id), resident.outfit,
+      { ageYears: resident.ageYears, profession: resident.profession });
     visual.group.position.set(resident.position.x, 0, resident.position.z);
     map.set(resident.id, visual);
     parent.add(visual.group);
@@ -312,6 +347,9 @@ function ensureWorker(map: Map<string, WorkerVisual>, resident: Resident, parent
   visual.setHappiness(resident.happiness);
   visual.setSenior(resident.ageYears >= 60);
   visual.setOutfit(resident.outfit.top, resident.outfit.bottom, resident.outfit.shoes);
+  visual.setOutfitFull(resident.outfit);
+  visual.setAnimationState(animationModeForState(resident.state, resident.thought),
+    { tired: resident.needs.energy < 30, profession: resident.profession });
   return visual;
 }
 
@@ -337,9 +375,6 @@ function renderDetails() {
   const childCount = aliveResidents.filter((resident) => resident.ageYears < 16).length;
   const studentCount = aliveResidents.filter((resident) => resident.educationLevel === "fundamental" || resident.educationLevel === "medio").length;
   const studyingSchoolNow = aliveResidents.filter((resident) => resident.state === "studying" && resident.location === "school").length;
-  const studyingCollegeNow = aliveResidents.filter((resident) => resident.state === "studying" && resident.location === "college").length;
-  const higherEnrolled = aliveResidents.filter((resident) => isEnrolledHigherEd(resident)).length;
-  const higherDone = aliveResidents.filter((resident) => isHigherEdCompleted(resident.higherTrack, resident.higherDays)).length;
   const unemployedCount = aliveResidents.filter((resident) => canWork(resident.ageYears) && resident.jobFactoryId === "").length;
   const openSlots = world.factories.reduce((total, factory) => {
     const staff = aliveResidents.filter((resident) => resident.jobFactoryId === factory.id
@@ -391,24 +426,9 @@ function renderDetails() {
   const marketValueTotal = builtHouseRecords.reduce((sum, house) => sum + houseMarketValue(world!.seed, house), 0);
   // Casas novas (v0.24.0): construídas em lote futuro e lotes ainda livres.
   const newlyBuiltHouses = houseRecords.filter((house) => house.builtDay > 0);
-  const freeLots = cityLayout.futureHouseLots.length + cityLayout.apartmentBuildings.length + villageUnits().length + condominiumUnits().length - newlyBuiltHouses.length - underConstructionHouses.length;
+  const freeLots = emptyLots().length - newlyBuiltHouses.length - underConstructionHouses.length;
   const constructionTotal = newlyBuiltHouses.reduce((sum, house) => sum + house.constructionCost, 0);
   const monthlyRentTotal = houseRecords.reduce((sum, house) => sum + (house.ownerId ? 0 : monthlyRentFor(house.condition, house.floors ?? 1)), 0);
-  // Prédios com andares (v0.28.0): bloco pronto ou em obra na fila da cidade.
-  const builtBuildings = houseRecords.filter((house) => house.id.startsWith("predio-") && (house.constructionProgress ?? 100) >= 100);
-  const buildingText = builtBuildings.map((house) => ` · prédio ${house.id.replace("predio-", "")} com ${house.floors ?? 1} andares (capacidade ${houseCapacityFor(house)} moradores)`).join("");
-  // Vilas (v0.29.0): casinhas prontas do conjunto, com capacidade pequena.
-  const builtVillageUnits = houseRecords.filter((house) => house.id.startsWith("vila-") && (house.constructionProgress ?? 100) >= 100);
-  const villageText = cityLayout.villages.map((village) => {
-    const built = builtVillageUnits.filter((house) => village.units.some((unit) => unit.id === house.id)).length;
-    return ` · ${village.name}: ${built}/${village.units.length} casinhas prontas (capacidade 3 cada)`;
-  }).join("");
-  // Condomínios (v0.30.0): unidades prontas do conjunto e a taxa mensal.
-  const builtCondoUnits = houseRecords.filter((house) => house.id.startsWith("cond-") && (house.constructionProgress ?? 100) >= 100);
-  const condoText = cityLayout.condominiums.map((condominium) => {
-    const built = builtCondoUnits.filter((house) => condominium.units.some((unit) => unit.id === house.id)).length;
-    return ` · ${condominium.name}: ${built}/${condominium.units.length} unidades prontas (capacidade 4 cada, taxa R$ ${CONDO_FEE_PER_MONTH}/mês)`;
-  }).join("");
   const condoArrearsTotal = houseRecords.reduce((sum, house) => sum + (house.condoArrears ?? 0), 0);
   const condoFeePaidTotal = houseRecords.reduce((sum, house) => sum + (house.condoFeePaidTotal ?? 0), 0);
   const rentArrearsTotal = houseRecords.reduce((sum, house) => sum + house.rentArrears, 0);
@@ -492,6 +512,16 @@ function renderDetails() {
     }
     return buildingNow ? " · pedreiro em obra agora" : "";
   };
+  // Roupa (correção pós-revisão da Fase F): o conjunto do save antigo
+  // não tem os campos do kit (topKind/bottomKind/coat/hat/pattern) — sem
+  // eles o HUD mostrava `undefined/undefined + ...`. Sem dado completo,
+  // o campo some em vez de mentir; o servidor já normaliza na migração,
+  // então este guarda só cobre save servido sem migrar.
+  const outfitText = (resident: Resident) => {
+    const outfit = resident.outfit;
+    if (!outfit || !outfit.topKind || !outfit.bottomKind || !outfit.style || !outfit.quality) return "";
+    return ` · roupa ${OUTFIT_STYLE_LABELS[outfit.style]} (${outfit.quality} · ${outfit.topKind}/${outfit.bottomKind}${outfit.coat && outfit.coat !== "nenhum" ? ` + ${outfit.coat}` : ""}${outfit.hat && outfit.hat !== "nenhum" ? ` + ${outfit.hat}` : ""}${outfit.pattern && outfit.pattern !== "liso" ? ` · ${outfit.pattern}` : ""})${outfitNeedsReplacement(outfit) ? " · gasta" : ""}`;
+  };
   // Distância casa→trabalho na escala da Fase 0.5 (v0.15.0): metros/km + tempo a pé.
   const commuteText = (resident: Resident) => {
     if (!resident.jobFactoryId) return "";
@@ -511,27 +541,152 @@ function renderDetails() {
   const boatText = `${BOAT_LEG_LABELS[boat.leg]}${boat.leg === "moored" ? "" : ` · ${Math.round(boat.progress * 100)}% da travessia`}${world.trade?.inTransit ? ` · carga: ${world.trade.inTransit.exports.map((lot) => `${lot.units} ${itemNames[lot.item]}`).join(", ") || "nada"} · volta com ${world.trade.inTransit.imports.map((lot) => `${lot.units} ${itemNames[lot.item]}`).join(", ") || "nada"}` : ""}`;
   const residents = selectedFactory
     ? aliveResidents.filter((resident) => resident.jobFactoryId === selectedFactory!.id)
-    : [...aliveResidents].sort((a, b) => a.happiness - b.happiness).slice(0, 5);
+    : (() => {
+      // Busca e filtros (Fase F, §9.3): por nome, ou por situação — sem
+      // busca nem filtro, a lista é os 5 com menos felicidade, como antes.
+      const query = residentSearch.trim().toLowerCase();
+      let list = [...aliveResidents];
+      if (query) list = list.filter((resident) => resident.name.toLowerCase().includes(query));
+      switch (residentFilter) {
+        case "atencao": list = list.filter((resident) => resident.happiness < 40 || resident.health < 40); break;
+        case "desempregados": list = list.filter((resident) => canWork(resident.ageYears) && resident.jobFactoryId === ""); break;
+        case "trabalhando": list = list.filter((resident) => resident.state === "working"); break;
+        case "dormindo": list = list.filter((resident) => resident.state === "sleeping"); break;
+        case "estudando": list = list.filter((resident) => resident.state === "studying"); break;
+        case "carregando": list = list.filter((resident) => resident.carrying !== undefined); break;
+        default: break;
+      }
+      if (query || residentFilter !== "todos") return list.sort((a, b) => a.name.localeCompare(b.name)).slice(0, 10);
+      return list.sort((a, b) => a.happiness - b.happiness).slice(0, 5);
+    })();
 
   const date = dateFromAbsoluteDay(world.day);
   details.innerHTML = `
     <h2>${selectedFactory ? selectedFactory.name : "Resumo da cidade"}</h2>
     <div>Ano ${date.year} · ${MONTH_NAMES[date.month - 1]} · ${seasonForMonth(date.month)} · dia ${date.dayOfMonth} (${formatTime(world.minuteOfDay)}) · felicidade média ${averageHappiness}</div>
-    ${factory ? `<div><strong>${factory.name}</strong> (exige ${PROFESSION_LABELS[factory.requiredProfession]}+): R$ ${Math.round(factory.money)} · ${factory.status} · reputação ${factory.reputation}/100 (${reputationLabelFor(factory.reputation)})</div>
+    ${factory ? `<div><strong>${factory.name}</strong> (exige ${PROFESSION_LABELS[factory.requiredProfession]}+): R$ ${Math.round(factory.money)} · ${factory.status} · reputação ${factory.reputation}/100 (${reputationLabelFor(factory.reputation)}) · receita R$ ${Math.round(factory.revenueTotal)} · despesa R$ ${Math.round(factory.expensesTotal)} · folha R$ ${Math.round(factory.payrollTotal ?? 0)}${world.economy?.shortages.filter((entry) => entry.factoryId === factory.id).map((entry) => ` · parada — falta ${itemNames[entry.item]} desde o dia ${entry.sinceDay} (${entry.cause})`).join("") ?? ""}</div>
     <div class="muted">${inventoryText(factory)}</div>` : ""}
-    <h3>${selectedFactory ? "Empregados" : "Quem precisa de atenção"}</h3>
-    <ul>${residents.map((resident) => `<li><strong>${resident.name}</strong> · ${resident.ageYears} anos (${stageForAge(resident.ageYears)}) · saúde ${Math.round(resident.health)} · felicidade ${resident.happiness} · ${educationLabel(resident.educationLevel)} · ${PROFESSION_LABELS[resident.profession]}${higherLabel(resident) ? ` · ${higherLabel(resident)}` : ""}${builderText(resident)}${saleText(resident)}${secondHomeText(resident)}${canWork(resident.ageYears) && resident.jobFactoryId === "" ? " · desempregado(a)" : ""}${examText(resident)}${resident.jobFactoryId !== "" ? ` · turno ${SHIFT_LABELS[resident.shift]} · desempenho ${resident.performance}/100 (${performanceBandFor(resident.performance)})${resident.performanceWarnings > 0 ? ` · ${resident.performanceWarnings} advertência(s)` : ""} · R$ ${resident.wagePerHour}/h` : ""}${commuteText(resident)}${houseText(resident)} · roupa ${OUTFIT_STYLE_LABELS[resident.outfit.style]} (${resident.outfit.quality})${outfitNeedsReplacement(resident.outfit) ? " · gasta" : ""} · ${resident.thought}${resident.parentIds.length ? ` · filho(a) de ${resident.parentIds.map(parentName).join(" e ")}` : ""}${resident.partnerId ? ` · parceiro(a): ${parentName(resident.partnerId)}${resident.relationshipDay !== undefined ? ` (juntos desde o dia ${resident.relationshipDay})` : ""}` : ""}${resident.movedOutDay !== undefined ? ` · saiu da casa dos pais (dia ${resident.movedOutDay})` : ""}<button type="button" data-follow="${resident.id}">seguir</button></li>`).join("")}</ul>
-    <h3>Prédios</h3>
+    ${(() => {
+      // Inspetor de pessoa (Fase F, §9.3): casa, trabalho, habilidades,
+      // dinheiro e o motivo da decisão atual (pensamento + estado + onde
+      // está) — tudo o que o observador precisa para explicar aquela vida.
+      const inspected = inspectedResidentId
+        ? aliveResidents.find((resident) => resident.id === inspectedResidentId)
+        : undefined;
+      if (!inspected) return "";
+      const jobFactory = world.factories.find((item) => item.id === inspected.jobFactoryId);
+      const skillLabels: Record<string, string> = {
+        "operar-usina": "operar usina", panificacao: "panificação", atendimento: "atendimento",
+        ensino: "ensino", saude: "saúde", vendas: "vendas", estoque: "estoque",
+        alvenaria: "alvenaria", carpintaria: "carpintaria", extracao: "extração",
+        agricultura: "agricultura", culinaria: "culinária", marcenaria: "marcenaria",
+        carregar: "carregar",
+      };
+      const decision = `${inspected.thought} (${inspected.state}${inspected.destination ? ` → ${inspected.destination}` : ""}${inspected.location === "home" ? " · em casa" : inspected.insideId ? ` · dentro de ${inspected.insideId}` : " · na rua"})`;
+      return `<h3>Inspetor — ${inspected.name}</h3>
+      <div>${inspected.ageYears} anos (${stageForAge(inspected.ageYears)}) · saúde ${Math.round(inspected.health)} · felicidade ${inspected.happiness} · energia ${Math.round(inspected.needs.energy)} · fome ${Math.round(inspected.needs.hunger)} · diversão ${Math.round(inspected.needs.fun)} · social ${Math.round(inspected.needs.social)}</div>
+      <div>Dinheiro: R$ ${Math.round(inspected.money)}${inspected.jobFactoryId ? ` · salário R$ ${inspected.wagePerHour}/h` : " · sem emprego"}</div>
+      <div>Decisão atual: ${decision}</div>
+      <div>Casa: ${houseText(inspected).replace(/^ · /, "")}</div>
+      <div>Trabalho: ${jobFactory ? `${jobFactory.name} · turno ${SHIFT_LABELS[inspected.shift]} · ${PROFESSION_LABELS[inspected.profession]} · desempenho ${inspected.performance}/100` : "sem emprego"}${commuteText(inspected)}</div>
+      <div>Habilidades: ${inspected.skills.map((skill) => skillLabels[skill] ?? skill).join(", ") || "nenhuma registrada"} · ${educationLabel(inspected.educationLevel)}${higherLabel(inspected) ? ` · ${higherLabel(inspected)}` : ""}</div>
+      <div><button type="button" data-follow="${inspected.id}">seguir</button> <button type="button" data-inspect-close>fechar inspetor</button></div>`;
+    })()}
+    <h3>${selectedFactory ? "Empregados" : (residentSearch.trim() || residentFilter !== "todos") ? `Pessoas encontradas (${residents.length})` : "Quem precisa de atenção"}</h3>
+    <ul>${residents.map((resident) => `<li><strong>${resident.name}</strong> · ${resident.ageYears} anos (${stageForAge(resident.ageYears)}) · saúde ${Math.round(resident.health)} · felicidade ${resident.happiness} · ${educationLabel(resident.educationLevel)} · ${PROFESSION_LABELS[resident.profession]}${higherLabel(resident) ? ` · ${higherLabel(resident)}` : ""}${builderText(resident)}${saleText(resident)}${secondHomeText(resident)}${canWork(resident.ageYears) && resident.jobFactoryId === "" ? " · desempregado(a)" : ""}${examText(resident)}${resident.jobFactoryId !== "" ? ` · turno ${SHIFT_LABELS[resident.shift]} · desempenho ${resident.performance}/100 (${performanceBandFor(resident.performance)})${resident.performanceWarnings > 0 ? ` · ${resident.performanceWarnings} advertência(s)` : ""} · R$ ${resident.wagePerHour}/h` : ""}${commuteText(resident)}${houseText(resident)}${outfitText(resident)}${resident.carrying ? ` · ${carryingThought(resident.carrying.item, resident.carrying.amount)}${resident.haulTargetId ? ` para ${world!.factories.find((item) => item.id === resident.haulTargetId)?.name ?? resident.haulTargetId}` : ""}` : ""} · ${resident.thought}${resident.parentIds.length ? ` · filho(a) de ${resident.parentIds.map(parentName).join(" e ")}` : ""}${resident.partnerId ? ` · parceiro(a): ${parentName(resident.partnerId)}${resident.relationshipDay !== undefined ? ` (juntos desde o dia ${resident.relationshipDay})` : ""}` : ""}${resident.movedOutDay !== undefined ? ` · saiu da casa dos pais (dia ${resident.movedOutDay})` : ""}<button type="button" data-inspect="${resident.id}">inspecionar</button> <button type="button" data-follow="${resident.id}">seguir</button></li>`).join("")}</ul>
+    <h3>Lugares</h3>
     <ul>${focusPlaces().map((place) => `<li>${place.label} <button type="button" data-focus-kind="${place.kind}" data-focus-x="${place.x}" data-focus-z="${place.z}">focar</button></li>`).join("")}</ul>
     <h3>Mundo</h3>
     <div>Modo observador · seed ${world.seed} · ${aliveResidents.length} pessoas vivas (${childCount} menores de 16 · ${deathCount} mortes registradas) · ${householdCount} moradias ocupadas (${movedOutCount} saíram da casa dos pais) · ${world.procedural.resources.length} pontos de recurso</div>
-    ${world.terrain ? `<div>Ilha: ${world.terrain.islandWidthKm}×${world.terrain.islandDepthKm} km (1 unidade = 100 m) · núcleo ${world.terrain.cityCoreWidthKm}×${world.terrain.cityCoreDepthKm} km em ${TERRAIN_KIND_LABELS[world.terrain.coreKind]} (${world.terrain.coreElevationMeters} m) · ponto mais alto ${world.terrain.maxElevationMeters} m · mar ${world.terrain.seaPercent}% · ${world.terrain.buildablePercent}% construível</div>
+    ${world.terrain ? `<div>Ilha: ${world.terrain.islandWidthKm}×${world.terrain.islandDepthKm} km (1 unidade = 1 m) · núcleo ${world.terrain.cityCoreWidthKm}×${world.terrain.cityCoreDepthKm} km em ${TERRAIN_KIND_LABELS[world.terrain.coreKind]} (${world.terrain.coreElevationMeters} m) · ponto mais alto ${world.terrain.maxElevationMeters} m · mar ${world.terrain.seaPercent}% · ${world.terrain.buildablePercent}% construível</div>
     <div>Rio: ${world.terrain.riverKm.toFixed(1).replace(".", ",")} km da nascente à foz · lago ${world.terrain.lakeKm2.toFixed(1).replace(".", ",")} km² · ${world.terrain.secondaryIsland.name} (${world.terrain.secondaryIsland.widthKm}×${world.terrain.secondaryIsland.depthKm} km, pico ${world.terrain.secondaryIsland.peakMeters} m) a ${world.terrain.secondaryIsland.gapKm} km de mar — travessia de barco ~${travelTimeMinutes(world.terrain.secondaryIsland.gapKm * 1000, "barco")} min</div>
     <div>Segunda cidade: ${world.secondCity ? `${world.secondCity.name} (${SECOND_CITY_SPECIALIZATION_LABELS[world.secondCity.specialization]}) · fundada no dia ${world.secondCity.foundedDay} por ${world.secondCity.founders.join(", ")} · ${world.secondCity.population} moradores · ${world.secondCity.houses} casa(s) no povoado${(world.secondCity.births ?? 0) > 0 ? ` · ${world.secondCity.births} nascimento(s) no povoado` : ""}${world.secondCity.marketDay !== undefined ? ` · mercado desde o dia ${world.secondCity.marketDay}` : ""}${world.secondCity.schoolDay !== undefined ? ` · escolinha desde o dia ${world.secondCity.schoolDay} (${settlementSchoolQualityFor(world.secondCity.services, world.secondCity.schoolDay)})` : ""}${world.secondCity.services?.includes("festa") ? (() => { const festival = settlementFestivalStatusFor(world.day, world.secondCity.services); return festival.active ? " · festa do povoado hoje! (dias 15 e 16 deste mês)" : ` · próxima festa dia ${festival.nextStartDay} (daqui a ${festival.daysUntilNext} dia(s))`; })() : ""} · ${world.secondCity.migrantsIn} chegada(s) de barco · ${world.secondCity.migrantsOut} saída(s) de barco · prefeito(a) ${world.secondCity.mayorName} desde o dia ${world.secondCity.mayorSinceDay} · ${world.secondCity.electionsHeld} eleição(ões) · tesouraria R$ ${world.secondCity.treasury} (imposto R$ ${monthlyTaxFor(world.secondCity.population)}/mês, manutenção R$ ${monthlyUpkeepFor(world.secondCity.houses)}/mês, R$ ${world.secondCity.taxCollectedTotal} arrecadados) · transição de vocação custa R$ ${specializationTransitionCostFor(world.secondCity.population, world.secondCity.houses)} (base R$ 200 + R$ 10/morador + R$ 20/casa) e leva ${specializationTransitionDurationFor(world.secondCity.population, world.secondCity.houses)} dias (base 24 + 1 dia/5 moradores + 1 dia/casa, teto 60) · conselho com ${councilSizeFor(world.secondCity.population)} vereador(es) · vocação ${SECOND_CITY_SPECIALIZATION_LABELS[world.secondCity.specialization]} desde o dia ${world.secondCity.specializationSinceDay ?? world.secondCity.foundedDay}${(world.secondCity.specializationChanges ?? 0) > 0 ? ` · ${world.secondCity.specializationChanges} mudança(s) de vocação` : ""} · demanda do ciclo: ${topTradeDemandFor(world.secondCity.tradeDemand).points > 0 ? `${SECOND_CITY_SPECIALIZATION_LABELS[topTradeDemandFor(world.secondCity.tradeDemand).specialization]} com ${topTradeDemandFor(world.secondCity.tradeDemand).points} pts` : "ainda sem comércio no ciclo"} · produção regional: ${PRODUCTION_BUILDING_LABELS[world.secondCity.specialization]} · estoque: ${REGIONAL_PRODUCTION_ITEMS.map((item) => `${world?.secondCity?.productionStock?.[item] ?? 0} ${itemNames[item]}`).join(" · ")}${(world.secondCity.salesRevenueTotal ?? 0) > 0 ? ` · já vendeu R$ ${world.secondCity.salesRevenueTotal} no comércio` : ""}${world.secondCity.lastSpecializationVote ? ` · última decisão do conselho dia ${world.secondCity.lastSpecializationVote.day}: ${SECOND_CITY_SPECIALIZATION_LABELS[world.secondCity.lastSpecializationVote.winner]} venceu (${specializationVoteSummaryFor(world.secondCity.lastSpecializationVote.votes)}${world.secondCity.lastSpecializationVote.mayorTiebreak ? ", prefeito desempatou" : ""})${world.secondCity.lastSpecializationVote.costPaid > 0 ? `, transição custou R$ ${world.secondCity.lastSpecializationVote.costPaid}` : ""}` : ""}${(world.secondCity.specializationTransitionCostTotal ?? 0) > 0 ? ` · R$ ${world.secondCity.specializationTransitionCostTotal} gastos em transições de vocação` : ""}${world.secondCity.specializationTransition ? ` · em transição de vocação: de ${SECOND_CITY_SPECIALIZATION_LABELS[world.secondCity.specializationTransition.from]} para ${SECOND_CITY_SPECIALIZATION_LABELS[world.secondCity.specializationTransition.to]} — ${specializationTransitionProgressFor(world.secondCity.specializationTransition.startedDay, world.day, world.secondCity.specializationTransition.durationDays)}% (pronta no dia ${world.secondCity.specializationTransition.startedDay + world.secondCity.specializationTransition.durationDays})` : ""}${world.secondCity.currentWork ? ` · em obra: ${settlementWorkLabelFor(world.secondCity.currentWork.id)} ${settlementWorkProgressFor(world.secondCity.currentWork.startedDay, world.day, settlementWorkFor(world.secondCity.currentWork.id)?.durationDays ?? 1)}% (desde o dia ${world.secondCity.currentWork.startedDay})` : ""}${(world.secondCity.worksBuiltTotal ?? 0) > 0 ? ` · obras prontas: ${settlementWorksSummaryFor(world.secondCity.worksBuilt)}` : ""}${(world.secondCity.worksSpentTotal ?? 0) > 0 ? ` · R$ ${world.secondCity.worksSpentTotal} gastos em obras do povoado` : ""} · serviços do povoado: ${settlementServicesSummaryFor(world.secondCity.services)} (R$ ${monthlyServicesCostFor(world.secondCity.services, world.secondCity.population, world.secondCity.houses)}/mês)${(world.secondCity.servicesSpentTotal ?? 0) > 0 ? ` · R$ ${world.secondCity.servicesSpentTotal} gastos em serviços` : ""} · estrada do povoado: ${settlementRoadLabelFor(settlementRoadStateFor({ worksBuilt: world.secondCity.worksBuilt, services: world.secondCity.services }))}` : "ainda não fundada — precisa de 1 ano de cidade, 18 moradores vivos e todas as casas construídas ocupadas"}</div>
     <div>Comércio entre cidades: ${world.secondCity ? (world.trade?.inTransit ? `barco no mar — partiu no dia ${world.trade.inTransit.departedDay}, chega no dia ${world.trade.inTransit.arrivalDay} com ${world.trade.inTransit.exports.map((lot) => `${lot.units} ${itemNames[lot.item]}`).join(", ") || "nada"} · volta com ${world.trade.inTransit.imports.map((lot) => `${lot.units} ${itemNames[lot.item]}`).join(", ") || "nada"}${world.trade.inTransit.storm ? " · tempestade no mar (10% da carga se perde)" : ""}` : `${world.trade?.shipmentsCompleted ?? 0} viagem(ns) · ${world.trade?.unitsExported ?? 0} unidades exportadas · ${world.trade?.unitsImported ?? 0} importadas · receita R$ ${world.trade?.exportRevenueTotal ?? 0} · custo R$ ${world.trade?.importCostTotal ?? 0} · tarifas R$ ${world.trade?.tariffTotal ?? 0}${(world.trade?.lostUnitsTotal ?? 0) > 0 ? ` · ${world.trade!.lostUnitsTotal} unidade(s) perdida(s) no mar` : ""} · próxima partida dia ${nextDepartureDay(world.day, world.secondCity.foundedDay)}`) : "começa uma semana depois da fundação da segunda cidade — barco semanal de 24 unidades, tarifa de 10% e atraso com chuva"}</div>` : ""}
     <div>Barco de comércio: ${boatText} <button type="button" data-follow-boat>seguir barco</button></div>
     <div>Escola: ${studentCount} estudantes matriculados (${studyingSchoolNow} na aula agora, 8h–12h)</div>
-    <div>Faculdade/técnico: ${higherEnrolled} cursando (${studyingCollegeNow} na aula agora, 13h–17h) · ${higherDone} formados</div>
+    ${(() => {
+    const growth = world.growth;
+    if (!growth) return "";
+    const schoolFactory = world.factories.find((factory) => factory.id === "escola");
+    const schoolRooms = schoolFactory ? schoolFactory.machines.length : 0;
+    const schoolTeachers = aliveResidents.filter((resident) => resident.jobFactoryId === "escola" && resident.skills.includes("ensino")).length;
+    const collegeStudents = aliveResidents.filter((resident) => resident.higherTrack === "faculdade").length;
+    const summary = growthSummaryFor({
+      demands: growth.demands, projects: growth.projects,
+      schoolRooms, schoolStudents: studentCount, schoolTeachers,
+      college: growth.college, collegeStudents,
+      openSubjects: openCollegeSubjects(growth.college.teachers),
+    });
+    return `<h3>Crescimento</h3>
+<div>${summary.waitingFamilies > 0 ? `${summary.waitingFamilies} família(s) aguardando moradia · ` : "nenhuma família aguardando moradia · "}${summary.demandsWaiting.length ? `demandas: ${summary.demandsWaiting.map((d) => d.label).join(" · ")}` : "sem demandas pendentes"}</div>
+<div>Obras: ${summary.projects.length ? summary.projects.map((p) => `${p.kind === "casa" ? `casa ${p.lotId.replace("casa-", "")}` : p.label} (${p.stage === "pronta" ? "pronta" : `${PROJECT_STAGE_LABELS[p.stage]} ${p.progress}%`}${p.stalledReason ? ` — parada: ${p.stalledReason}` : ""})`).join(" · ") : "nenhuma obra em andamento"}</div>
+<div>Escola: ${summary.schoolRooms} sala(s) · ${summary.schoolStudents} aluno(s) · ${summary.schoolTeachers} professor(es)${summary.schoolWaitingStudents > 0 ? ` · ${summary.schoolWaitingStudents} esperando vaga` : ""}</div>
+<div>Faculdade: ${summary.collegeBuilding ? "prédio pronto" : "sem prédio ainda"} · ${summary.collegeOpen.length ? `matérias abertas: ${summary.collegeOpen.map((subject) => COLLEGE_SUBJECT_LABELS[subject]).join(", ")}` : "nenhuma matéria aberta"}${summary.collegeWaiting.length ? ` · ${summary.collegeWaiting.map((subject) => collegeWaitingLabel(subject)).join(" · ")}` : ""} · ${summary.collegeStudents} aluno(s) · ${summary.collegeGraduates} formando(s)</div>`;
+  })()}
+    ${(() => {
+      // Painel de demandas (Fase F, §9.3 — §7.1): cada demanda com o que
+      // falta, desde quando e o detalhe — sem ele, o observador vê que
+      // "falta casa" mas não sabe há quanto tempo nem para quem.
+      const growth = world.growth;
+      if (!growth) return "";
+      const open = growth.demands.filter((demand) => demand.status !== "atendida");
+      if (open.length === 0) return `<h3>Demandas</h3><div>Nenhuma demanda pendente — a cidade está atendendo todo mundo.</div>`;
+      return `<h3>Demandas (${open.length})</h3>
+      <ul>${open.map((demand) => `<li><strong>${demand.label}</strong> · ${demand.detail} · desde o dia ${demand.sinceDay} (há ${world!.day - demand.sinceDay} dia(s)) · ${demand.status === "em-obra" ? "em obra" : "aguardando"}</li>`).join("")}</ul>`;
+    })()}
+    ${(() => {
+      // História da cidade (Fase F, §9.4): marcos com data — fundação,
+      // primeira casa, primeira turma, primeira escassez, primeiro
+      // professor de cada matéria e marcos de população.
+      const milestones = world.milestones ?? [];
+      if (milestones.length === 0) return "";
+      return `<h3>História da cidade</h3>
+      <ul>${milestones.map((milestone) => {
+        const date = dateFromAbsoluteDay(milestone.day);
+        return `<li>Dia ${milestone.day} (ano ${date.year}, ${MONTH_NAMES[date.month - 1]}) — ${milestone.label}</li>`;
+      }).join("")}</ul>`;
+    })()}
+    ${(() => {
+      // Economia visível (Fase C, plano §6.5): o que mais vendeu na semana,
+      // o que está em falta (com a causa), para onde foi o dinheiro e quem
+      // está indo buscar o quê — tudo no HUD, sem precisar clicar em nada.
+      const economy = economySummaryFor(world!);
+      const prices = economy.prices;
+      const history = world!.economy?.priceHistory.slice(-7) ?? [];
+      const priceLine = (item: ItemId) => {
+        const today = prices[item];
+        const base = BASE_PRICES[item];
+        if (today === undefined) return `${itemNames[item]}: R$ ${base} (base)`;
+        const delta = Math.round(((today - base) / base) * 100);
+        return `${itemNames[item]}: R$ ${today} (${delta >= 0 ? "+" : ""}${delta}% da base R$ ${base})`;
+      };
+      const chart = history.length > 1
+        ? ` · pão por dia: ${history.map((entry) => `d${entry.day}: R$ ${entry.pao}`).join(" → ")}`
+        : "";
+      const shortages = economy.shortages.length
+        ? economy.shortages.map((entry) => `${entry.factoryName} parada — falta ${itemNames[entry.item]} desde o dia ${entry.sinceDay} (${entry.cause})`).join(" · ")
+        : "nenhuma falta agora";
+      const carriers = economy.carriers.length
+        ? economy.carriers.map((carrier) => `${carrier.name} voltando com ${carrier.amount} ${itemNames[carrier.item]} para ${carrier.toName}`).join(" · ")
+        : "ninguém buscando material agora";
+      const imports = economy.importsInTransit.length
+        ? economy.importsInTransit.map((pending) => `${pending.units} ${itemNames[pending.item]} (R$ ${pending.cost}, chega dia ${pending.arriveDay})`).join(" · ")
+        : "nenhuma importação a caminho";
+      const families = [...new Set(aliveResidents.map((resident) => resident.homeId))]
+        .map((homeId) => {
+          const book = world!.economy?.weeklyFamily[homeId];
+          const members = aliveResidents.filter((resident) => resident.homeId === homeId).map((resident) => resident.name).join(", ");
+          return `${members}: R$ ${Math.round(familyMoneyFor(world!, homeId))}${book ? ` (semana: +R$ ${Math.round(book.income)} −R$ ${Math.round(book.expenses)})` : ""}`;
+        }).join(" · ");
+      return `<h3>Economia</h3>
+      <div>Preço de hoje: ${priceLine("pao")} · ${priceLine("comida")} · ${priceLine("madeira")} · ${priceLine("pedra")} · ${priceLine("energy")}${chart}</div>
+      <div>Mais vendido na semana: ${economy.topSellerWeek ? `${economy.topSellerWeek.units} ${itemNames[economy.topSellerWeek.item]}` : "nada vendido ainda"}</div>
+      <div>Em falta: ${shortages}</div>
+      <div>Dinheiro da cidade: R$ ${Math.round(economy.totalMoney)} · entrou de fora R$ ${Math.round(economy.externalIn)} · saiu para fora R$ ${Math.round(economy.externalOut)} · importações a caminho: ${imports}</div>
+      <div>Fundo municipal: R$ ${Math.round(economy.municipalFund)}${economy.lastRepasseAmount !== undefined ? ` · repasse mensal R$ ${Math.round(economy.lastRepasseAmount)} (governo de fora, para escola/posto/hospital/prefeitura)` : ""} · subsídios de salário já pagos R$ ${Math.round(economy.publicSubsidyTotal)}</div>
+      <div>Quem está buscando: ${carriers}</div>
+      <div>Famílias: ${families}</div>`;
+    })()}
     <div>Mercado de trabalho: ${unemployedCount} desempregados · ${openSlots} vagas abertas (1 posto por máquina, por qualificação) · candidatura espontânea com prova${examCooldownCount ? ` · ${examCooldownCount} aguardando nova prova` : ""} · turnos manhã/tarde/noite com prêmio salarial${formalBuilderCount ? ` · ${formalBuilderCount} pedreiro(s) formal(is)` : ""}</div>
     <div>Desempenho: média ${averagePerformance}/100 entre ${employedResidents.length} empregados${warnedCount ? ` · ${warnedCount} com advertência` : ""} (revisão a cada 90 dias)</div>
     <div>Relacionamentos: ${coupleCount} casais · ${singleAdultCount} adultos solteiros</div>
@@ -539,7 +694,7 @@ function renderDetails() {
     <div>Moradias: condição média ${averageHouseCondition}/100 · ${housesNeedingRenovation} precisando de reforma (≤${RENOVATION_THRESHOLD})${housesUnderRenovation.length ? ` · em reforma: ${housesUnderRenovation.map((house) => {
       const builderName = house.renovationBuilderId ? world!.residents.find((item) => item.id === house.renovationBuilderId)?.name : undefined;
       return `${house.id.replace("casa-", "casa ")} (${house.renovationProgress}%, ${house.renovationMaterialMetal} metal + ${house.renovationMaterialComponents} componentes${builderName ? `, pedreiro ${builderName}` : ""})`;
-    }).join(", ")}` : ""} · ${totalRenovations} reformas feitas · aluguéis R$ ${monthlyRentTotal}/mês${rentArrearsTotal > 0 ? ` · em atraso R$ ${rentArrearsTotal} (${housesInArrears} casa(s))` : " · nenhum atraso"} · taxas de condomínio R$ ${CONDO_FEE_PER_MONTH}/unidade/mês${condoFeePaidTotal > 0 ? ` · já pagas R$ ${condoFeePaidTotal}` : ""}${condoArrearsTotal > 0 ? ` · em atraso R$ ${condoArrearsTotal}` : ""} · ${ownedHouses.length} casa(s) própria(s)${ownedHouses.length ? ` (compradas por R$ ${ownedHouses.reduce((sum, house) => sum + house.purchaseTotal, 0)} no total)` : ""} · valor de mercado total R$ ${marketValueTotal}${financedHouses.length ? ` · ${financedHouses.length} casa(s) financiada(s) (falta pagar R$ ${financedRemainingTotal})` : ""}${totalHousesSold ? ` · ${totalHousesSold} casa(s) vendida(s) (R$ ${totalSaleValue} realizados)` : ""}${secondHomeOwners ? ` · ${secondHomeOwners} morador(es) com segunda moradia${thirdHomeOwners ? ` (${thirdHomeOwners} com terceira)` : ""}${totalRentalIncome > 0 ? ` (aluguéis recebidos R$ ${totalRentalIncome})` : ""}` : ""} · ${houseRecords.length} casa(s) construída(s)${newlyBuiltHouses.length ? ` (${newlyBuiltHouses.length} nova(s) em lote, obras R$ ${constructionTotal})` : ""}${underConstructionHouses.length ? ` · obra em andamento: ${underConstructionHouses.map((house) => `${house.id.startsWith("predio-") ? `prédio ${house.id.replace("predio-", "")}` : house.id.startsWith("vila-") ? `casinha vila ${house.id.replace("vila-", "")}` : house.id.startsWith("cond-") ? `unidade condomínio ${house.id.replace("cond-", "")}` : `casa ${house.id.replace("casa-", "")}`} (${house.constructionProgress}%)`).join(", ")}` : ""}${buildingText}${villageText}${condoText}${freeLots > 0 ? ` · ${freeLots} lote(s) livre(s) para construir quando encher` : " · todos os lotes já construídos"}</div>
+    }).join(", ")}` : ""} · ${totalRenovations} reformas feitas · aluguéis R$ ${monthlyRentTotal}/mês${rentArrearsTotal > 0 ? ` · em atraso R$ ${rentArrearsTotal} (${housesInArrears} casa(s))` : " · nenhum atraso"} · taxas de condomínio R$ ${CONDO_FEE_PER_MONTH}/unidade/mês${condoFeePaidTotal > 0 ? ` · já pagas R$ ${condoFeePaidTotal}` : ""}${condoArrearsTotal > 0 ? ` · em atraso R$ ${condoArrearsTotal}` : ""} · ${ownedHouses.length} casa(s) própria(s)${ownedHouses.length ? ` (compradas por R$ ${ownedHouses.reduce((sum, house) => sum + house.purchaseTotal, 0)} no total)` : ""} · valor de mercado total R$ ${marketValueTotal}${financedHouses.length ? ` · ${financedHouses.length} casa(s) financiada(s) (falta pagar R$ ${financedRemainingTotal})` : ""}${totalHousesSold ? ` · ${totalHousesSold} casa(s) vendida(s) (R$ ${totalSaleValue} realizados)` : ""}${secondHomeOwners ? ` · ${secondHomeOwners} morador(es) com segunda moradia${thirdHomeOwners ? ` (${thirdHomeOwners} com terceira)` : ""}${totalRentalIncome > 0 ? ` (aluguéis recebidos R$ ${totalRentalIncome})` : ""}` : ""} · ${houseRecords.length} casa(s) construída(s)${newlyBuiltHouses.length ? ` (${newlyBuiltHouses.length} nova(s) em lote, obras R$ ${constructionTotal})` : ""}${underConstructionHouses.length ? ` · obra em andamento: ${underConstructionHouses.map((house) => `${house.id.startsWith("predio-") ? `prédio ${house.id.replace("predio-", "")}` : house.id.startsWith("vila-") ? `casinha vila ${house.id.replace("vila-", "")}` : house.id.startsWith("cond-") ? `unidade condomínio ${house.id.replace("cond-", "")}` : `casa ${house.id.replace("casa-", "")}`} (${house.constructionProgress}%)`).join(", ")}` : ""}${freeLots > 0 ? ` · ${freeLots} lote(s) livre(s) para construir quando encher` : " · todos os lotes já construídos"}</div>
     <div>Obras e alertas: ${(() => { const s = alertSummaryFor(world.houses ?? []); const parts: string[] = []; if (s.byKind["precisa-reforma"]) parts.push(`${s.byKind["precisa-reforma"]} precisando de reforma`); if (s.byKind["aluguel-atrasado"]) parts.push(`${s.byKind["aluguel-atrasado"]} com aluguel em atraso`); if (s.byKind["condominio-atrasado"]) parts.push(`${s.byKind["condominio-atrasado"]} com taxa de condomínio em atraso`); if (s.byKind["financiamento-atrasado"]) parts.push(`${s.byKind["financiamento-atrasado"]} com parcela em atraso`); return `${s.works} obra(s) em andamento · ${s.alerts} casa(s) com alerta${parts.length ? ` (${parts.join(" · ")})` : " · nenhum alerta"}`; })()} — ligue as camadas Obras e Alertas no painel de vista para ver os marcadores no mapa</div>
     <div>Vista: nível ${zoomLevelForViewSize(viewSize).label} · a tela cobre ~${formatDistance(viewWidthMeters(viewSize, window.innerWidth / Math.max(1, window.innerHeight)))} de largura${zoomLevelForViewSize(viewSize).aggregate ? " · pessoas agregadas em pontos (detalhe volta ao aproximar)" : ""}</div>
     <div>Detalhe visível até vista ${detailDistanceForQuality(viewOptions.quality)} (qualidade ${GRAPHICS_QUALITY_LABELS[viewOptions.quality]})${viewOptions.showDetail ? "" : " · camada de detalhe desligada"}</div>
@@ -549,9 +704,11 @@ function renderDetails() {
     ${viewOptions.showLandPrice ? `<div>Preço da terra: verde ${LAND_PRICE_LABELS.barato} · amarelo ${LAND_PRICE_LABELS.medio} · vermelho ${LAND_PRICE_LABELS.caro} (pelo custo de obra do terreno do lote)</div>` : ""}
     ${viewOptions.showWorks ? `<div>Obras: cone azul ${WORK_LABELS.construcao} · cone âmbar ${WORK_LABELS.reforma}</div>` : ""}
     ${viewOptions.showAlerts ? `<div>Alertas: octaedro laranja ${ALERT_LABELS["precisa-reforma"]} · octaedro vermelho atraso de aluguel, condomínio ou financiamento</div>` : ""}
+    ${viewOptions.showShortage ? `<div>Escassez: octaedro vermelho sobre a fábrica parada por falta de material (o inspetor da fábrica diz o item e o dia)</div>` : ""}
+    ${viewOptions.showHousingDemand ? `<div>Demanda de moradia: cone roxo sobre a casa da família que aguarda casa nova (o painel de demandas diz desde quando)</div>` : ""}
     <div class="muted">1× = 1 minuto simulado por segundo real · roda do mouse aproxima/afasta · arrastar move a vista</div>
   `;
-  events.innerHTML = world.events.slice(0, 5)
+  events.innerHTML = world.events.slice(0, 12)
     .map((event) => `<div>Dia ${event.day} ${event.time} — ${event.message}</div>`)
     .join("") || "<div>A cidade está acordando…</div>";
 }
@@ -643,8 +800,15 @@ function syncWorld(nextWorld: WorldState) {
   // Casas novas (v0.24.0; obra por etapas v0.27.0): lote vazio, canteiro
   // em estágios ou casa pronta conforme o registro no save.
   applyBuiltHouses(world.houses ?? []);
+  // Crescimento por demanda (Fase D): casas novas e prédios de serviço
+  // surgem na cena quando a obra é encomendada/entregue.
+  applyGrowthBuildings(cityScene, world);
   // Obras e alertas (RF-32, v0.42.0): marcadores sobre as casas conforme o save.
   applyHouseAlerts(world.houses ?? [], viewOptions);
+  // Escassez e demanda de moradia (Fase F, §9.3): marcadores que nascem e
+  // morrem com o estado do mundo, conforme a camada ligada.
+  applyShortageMarkers(cityScene, world, viewOptions);
+  applyHousingDemandMarkers(cityScene, world, viewOptions);
   // Segunda cidade (Fase 7, v0.43.0): povoado na Ilha da Gaivota só depois da fundação.
   // Na v0.45.0 o povoado cresce com a população: casinhas, mercado e escolinha.
   // Na v0.47.0 o prédio de produção mostra a variante da especialização.
@@ -669,8 +833,19 @@ function syncWorld(nextWorld: WorldState) {
 
   for (const resident of world.residents) {
     const cityVisual = ensureWorker(cityWorkers, resident, cityScene);
-    cityVisual.group.visible = !zoomLevelForViewSize(viewSize).aggregate && resident.alive
-      && (resident.location === "city" || resident.location === "plaza" || resident.location === "school" || resident.location === "college");
+    // Fase B: na cena da cidade só aparece quem está fora (rua/calçada/
+    // praça). Dentro de casa, do trabalho ou da escola, o boneco some com
+    // fade na porta (doorFades) — a escola não tem mais boneco no pátio.
+    const outside = resident.alive && (resident.location === "city" || resident.location === "plaza");
+    const aggregate = zoomLevelForViewSize(viewSize).aggregate;
+    const wasOut = wasOutside.get(resident.id) ?? outside;
+    if (!aggregate) {
+      if (wasOut && !outside) doorFades.set(resident.id, { start: performance.now(), entering: true });
+      else if (!wasOut && outside) doorFades.set(resident.id, { start: performance.now(), entering: false });
+    }
+    wasOutside.set(resident.id, outside);
+    cityVisual.group.visible = !aggregate && resident.alive
+      && (outside || doorFades.has(resident.id));
     if (!resident.alive) {
       const interiorVisual = interiorWorkerVisuals.get(resident.id);
       if (interiorVisual) interiorVisual.group.visible = false;
@@ -698,11 +873,11 @@ async function refreshWorld() {
   }
 }
 
-async function control(action: string, speed?: number) {
+async function control(action: string, speed?: number, confirm?: boolean) {
   const response = await fetch("/api/control", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, speed }),
+    body: JSON.stringify({ action, speed, confirm }),
   });
   if (response.ok) syncWorld(await response.json() as WorldState);
 }
@@ -710,7 +885,7 @@ async function control(action: string, speed?: number) {
 pauseButton.addEventListener("click", () => void control(world?.paused ? "resume" : "pause"));
 speedButton.addEventListener("click", () => { const speeds = [1, 2, 4, 6]; const next = speeds[(speeds.indexOf(world?.speed ?? 1) + 1) % speeds.length]; void control("speed", next); });
 resetButton.addEventListener("click", () => {
-  if (window.confirm("Criar um mundo novo e apagar o save atual?")) void control("reset");
+  if (window.confirm("Criar um mundo novo e apagar o save atual?")) void control("reset", undefined, true);
 });
 
 function resize() {
@@ -746,6 +921,12 @@ transportCheckbox.addEventListener("change", () => { viewOptions.showTransport =
 landPriceCheckbox.addEventListener("change", () => { viewOptions.showLandPrice = landPriceCheckbox.checked; applyViewOptions(); });
 worksCheckbox.addEventListener("change", () => { viewOptions.showWorks = worksCheckbox.checked; applyViewOptions(); });
 alertsCheckbox.addEventListener("change", () => { viewOptions.showAlerts = alertsCheckbox.checked; applyViewOptions(); });
+shortageCheckbox.addEventListener("change", () => { viewOptions.showShortage = shortageCheckbox.checked; applyViewOptions(); });
+housingDemandCheckbox.addEventListener("change", () => { viewOptions.showHousingDemand = housingDemandCheckbox.checked; applyViewOptions(); });
+// Busca e filtros (Fase F, §9.3): o input vive fora do painel redesenhado,
+// então o foco sobrevive às sincronizações; cada tecla redesenha a lista.
+searchInput.addEventListener("input", () => { residentSearch = searchInput.value; if (world) renderDetails(); });
+filterSelect.addEventListener("change", () => { residentFilter = filterSelect.value; if (world) renderDetails(); });
 photoButton.addEventListener("click", () => setPhotoMode(true));
 photoExitButton.addEventListener("click", () => setPhotoMode(false));
 followStopButton.addEventListener("click", () => { followedResidentId = undefined; followBoat = false; updateFollowButton(); });
@@ -767,6 +948,18 @@ details.addEventListener("click", (event) => {
     const x = Number(focusButton.dataset.focusX);
     const z = Number(focusButton.dataset.focusZ);
     if (kind && Number.isFinite(x) && Number.isFinite(z)) focusPlace(kind, x, z);
+    return;
+  }
+  const inspectCloseButton = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-inspect-close]");
+  if (inspectCloseButton) {
+    inspectedResidentId = undefined;
+    renderDetails();
+    return;
+  }
+  const inspectButton = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-inspect]");
+  if (inspectButton) {
+    inspectedResidentId = inspectButton.dataset.inspect;
+    renderDetails();
     return;
   }
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-follow]");
@@ -845,7 +1038,7 @@ function animate() {
     if (!followed || !followed.alive) {
       followedResidentId = undefined;
       updateFollowButton();
-    } else if (followed.location === "city" || followed.location === "plaza" || followed.location === "school" || followed.location === "college") {
+    } else if (followed.location === "city" || followed.location === "plaza") {
       const sample = samplePosition(`city:${followed.id}`, renderTime);
       if (sample) {
         viewTarget.set(sample.position.x, 0, sample.position.z);
@@ -865,6 +1058,21 @@ function animate() {
   }
   for (const [id, visual] of cityWorkers) {
     const sample = samplePosition(`city:${id}`, renderTime);
+    // Fade de porta (Fase B): escala o boneco enquanto ele atravessa a
+    // porta; no fim do fade para dentro, esconde o boneco.
+    const fade = doorFades.get(id);
+    if (fade) {
+      const progress = Math.min(1, (now - fade.start) / DOOR_FADE_MS);
+      const scale = fade.entering ? 1 - progress : progress;
+      visual.group.scale.setScalar(Math.max(0.01, scale));
+      if (progress >= 1) {
+        doorFades.delete(id);
+        if (fade.entering) visual.group.visible = false;
+        else visual.group.scale.setScalar(1);
+      }
+    } else if (visual.group.scale.x !== 1) {
+      visual.group.scale.setScalar(1);
+    }
     if (sample && visual.group.visible) {
       const previous = visual.group.position.clone();
       visual.group.position.copy(sample.position);
@@ -872,6 +1080,13 @@ function animate() {
       if (movement.lengthSq() > 0.000001) {
         visual.group.rotation.y = Math.atan2(movement.x, movement.z);
       }
+      // Fase E: animação pelo estado atual e LOD pela distância à câmera.
+      const resident = world?.residents.find((item) => item.id === id);
+      if (resident) {
+        visual.setAnimationState(animationModeForState(sample.state, resident.thought),
+          { tired: resident.needs.energy < 30, profession: resident.profession });
+      }
+      visual.setLod(lodForDistance(camera.position.distanceTo(visual.group.position), viewOptions.quality));
       visual.animate(now, sample.moving);
     }
   }
@@ -881,7 +1096,7 @@ function animate() {
     let count = 0;
     for (const resident of world.residents) {
       if (!resident.alive || count >= MAX_AGGREGATE_POINTS) continue;
-      if (!(resident.location === "city" || resident.location === "plaza" || resident.location === "school" || resident.location === "college")) continue;
+      if (!(resident.location === "city" || resident.location === "plaza")) continue;
       const sample = samplePosition(`city:${resident.id}`, renderTime);
       const point = sample?.position ?? new THREE.Vector3(resident.position.x, 0, resident.position.z);
       positions.setXYZ(count, point.x, 0.6, point.z);

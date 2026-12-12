@@ -1,4 +1,4 @@
-import { cityLayout } from "./layout";
+import { buildingFootprints, cityLayout, emptyLots, isOnStreet } from "./layout";
 
 export type ResourceKind = "wood" | "stone" | "water" | "fertile" | "ore" | "coal";
 
@@ -29,16 +29,22 @@ export function generateProceduralWorld(seed = 20261211): ProceduralWorld {
   const random = rng(seed);
   const kinds: ResourceKind[] = ["wood", "stone", "water", "fertile", "ore", "coal"];
   const resources: ResourceNode[] = [];
+  const footprints = buildingFootprints();
+  const insideFootprint = (x: number, z: number, margin: number) =>
+    footprints.some((footprint) =>
+      Math.abs(x - footprint.x) <= footprint.halfWidth + margin
+      && Math.abs(z - footprint.z) <= footprint.halfDepth + margin);
   let attempts = 0;
-  while (resources.length < 42 && attempts < 500) {
+  while (resources.length < 42 && attempts < 2000) {
     attempts += 1;
-    const x = -24 + random() * 48;
-    const z = -17 + random() * 34;
-    // Mantém ruas centrais, praça e núcleo inicial livres.
-    if (Math.abs(x) < 2 || Math.abs(z) < 2 || Math.hypot(x - cityLayout.plaza.x, z - cityLayout.plaza.z) < 4) continue;
-    if (cityLayout.factories.some((f) => Math.abs(f.x - x) < 3.4 && Math.abs(f.z - z) < 3)) continue;
-    if (cityLayout.houses.some((h) => Math.abs(h.x - x) < 2.4 && Math.abs(h.z - z) < 2.4)) continue;
-    if (resources.some((node) => Math.hypot(node.x - x, node.z - z) < 1.15)) continue;
+    const x = -195 + random() * 390;
+    const z = -145 + random() * 290;
+    // Mantém ruas, praça e prédios livres: recurso não nasce onde se anda
+    // nem onde se constrói.
+    if (isOnStreet(x, z)) continue;
+    if (Math.hypot(x - cityLayout.plaza.x, z - cityLayout.plaza.z) < 4) continue;
+    if (insideFootprint(x, z, 1.5)) continue;
+    if (resources.some((node) => Math.hypot(node.x - x, node.z - z) < 8)) continue;
     const kind = kinds[Math.floor(random() * kinds.length)];
     resources.push({
       id: `resource-${resources.length + 1}`,
@@ -49,12 +55,13 @@ export function generateProceduralWorld(seed = 20261211): ProceduralWorld {
       radius: Number((0.45 + random() * 0.75).toFixed(2)),
     });
   }
-  const emptyLots = Array.from({ length: 18 }, (_, index) => ({
-    id: `lot-${index + 1}`,
-    x: -20 + (index % 6) * 8,
-    z: index < 6 ? -14.5 : index < 12 ? 2.8 : 16,
-    width: 3.4 + (index % 3) * 0.8,
-    depth: 2.8 + (index % 2) * 0.7,
+  // Lotes vazios são os da grade de ruas (reserva para o crescimento, Fase D).
+  const emptyLotPatches = emptyLots().map((lot) => ({
+    id: lot.id,
+    x: lot.x,
+    z: lot.z,
+    width: lot.w,
+    depth: lot.d,
   }));
-  return { seed, resources, emptyLots };
+  return { seed, resources, emptyLots: emptyLotPatches };
 }

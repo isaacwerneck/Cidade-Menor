@@ -1,16 +1,21 @@
 import * as THREE from "three";
 import {
-  busStopPositions, factoryDetailForId, factoryGatehouseForId, factoryGatehousePosition, houseDetailForId,
-  pierLayout, playgroundRect, plazaBenchPositions, sportsCourtRect, streetLampPositions, streetSignPositions,
-  trashBinPositions, vegetationScatterForSeed,
+  buildingDetailForId, busStopPositions, crosswalkPositions, factoryDetailForId, factoryGatehouseForId, factoryGatehousePosition, houseDetailForId,
+  houseKitDetailForId, hydrantPositions, playgroundRect, plazaBenchPositions, sportsCourtRect, streetLampPositions, streetSignPositions,
+  trashBinPositions, treeSpeciesForSpot, vegetationScatterForSeed,
 } from "../../../shared/cityDetail";
-import { cityLayout, allHouseLots, CONDOMINIUM_UNIT_SIZE, VILLAGE_UNIT_SIZE, type ApartmentBuildingLayout, type FactoryLayout } from "../../../shared/layout";
+import { createCrosswalk, createFence, createHydrant, createPorch, createRoof, createSpeciesTree, createYard } from "./houseKit";
 import {
-  generateTerrain, hydrologyForSeed, secondaryIslandGridForSeed, secondaryIslandSummaryForSeed,
+  buildingSizeForLot, cityLayout, allDoors, allHouseLots, emptyLots, houseLotById, lotById, plazaPaths, queueSlotsFor, resourceSites, streets,
+  HOUSE_FOOTPRINT, type FactoryLayout,
+} from "../../../shared/layout";
+import type { Facing, WorldState } from "../../../shared/types";
+import {
+  generateTerrain, hydrologyForSeed, MACRO_METERS_PER_UNIT, secondaryIslandGridForSeed, secondaryIslandSummaryForSeed,
   terrainAt, type TerrainGrid,
 } from "../../../shared/terrain";
 import type { ProceduralWorld, ResourceKind } from "../../../shared/procedural";
-import { ALERT_COLORS, LAND_PRICE_COLORS, LAND_USE_COLORS, WORK_COLORS, landPriceTiles, landUseZones, transportLayer, workForHouse, worstAlertForHouse } from "../../../shared/mapLayers";
+import { ALERT_COLORS, HOUSING_DEMAND_MARKER_COLOR, LAND_PRICE_COLORS, LAND_USE_COLORS, SHORTAGE_MARKER_COLOR, WORK_COLORS, housingDemandMarkersFor, landPriceTiles, landUseZones, shortageMarkersFor, transportLayer, workForHouse, worstAlertForHouse } from "../../../shared/mapLayers";
 import type { HouseRecord } from "../../../shared/housing";
 import type { ViewOptions } from "../../../shared/viewOptions";
 import { detailVisibleForQuality, vegetationDensityForQuality, type GraphicsQuality, type ThemePalette } from "../../../shared/viewOptions";
@@ -75,23 +80,6 @@ const wornWallColor = new THREE.Color(0x8a7f6d);
  *  correio de cada casa; verde = casa própria, cinza = alugada. */
 const housePlaqueMaterials = new Map<string, THREE.MeshStandardMaterial>();
 
-/**
- * Casas novas (v0.24.0): grupos das casas dos lotes futuros e seus terrenos
- * vazios. A casa nasce oculta (lote vazio visível); quando o save registra a
- * construção, `applyBuiltHouses` revela a casa e esconde o terreno.
- */
-const futureHouseGroups = new Map<string, THREE.Group>();
-const futureLotPatches = new Map<string, THREE.Object3D>();
-/** Canteiros de obra por lote (v0.27.0): 3 estágios — fundação, paredes e
- *  telhado em obra — ligados/desligados pelo progresso da casa no save. */
-const futureConstructionSites = new Map<string, { group: THREE.Group; stages: THREE.Group[] }>();
-/** Pátio e portão comuns de cada vila (v0.29.0): só aparecem quando todas as
- *  casinhas do conjunto ficam prontas. */
-const villageCommonGroups = new Map<string, THREE.Group>();
-/** Pátio, muro e portaria comuns de cada condomínio (v0.30.0): só aparecem
- *  quando todas as unidades do conjunto ficam prontas. */
-const condominiumCommonGroups = new Map<string, THREE.Group>();
-
 /** Andaimes de reforma por casa (v0.34.0): grupo laranja na frente da casa,
  *  ligado/desligado por `applyHouseConditions` conforme a reforma anda. */
 const houseScaffoldGroups = new Map<string, THREE.Group>();
@@ -102,21 +90,18 @@ const houseScaffoldGroups = new Map<string, THREE.Group>();
 const houseWorkMarkers = new Map<string, { group: THREE.Group; mesh: THREE.Mesh }>();
 const houseAlertMarkers = new Map<string, { group: THREE.Group; mesh: THREE.Mesh }>();
 
-/** Altura do marcador acima do lote: flutua um pouco acima do telhado —
- *  prédio de andares usa a altura dele, casinha de vila/condomínio é mais
- *  baixa que a casa comum. */
-function markerHeightForLot(lot: { floors?: number; villageId?: string; condominiumId?: string }): number {
-  if (lot.floors && lot.floors > 1) return lot.floors * 1.15 + 1.2;
-  if (lot.villageId || lot.condominiumId) return 2.9;
-  return 3.1;
+/** Altura do marcador acima do lote: flutua um pouco acima do telhado
+ *  (casa de 3,2 m + telhado de ~1 m). */
+function markerHeightForLot(): number {
+  return 4.6;
 }
 
 function createHouseMarker(
-  lot: { id: string; x: number; z: number; floors?: number; villageId?: string; condominiumId?: string },
+  lot: { id: string; x: number; z: number },
   layer: "obras" | "alertas",
 ): { group: THREE.Group; mesh: THREE.Mesh } {
   const group = new THREE.Group();
-  group.position.set(lot.x, markerHeightForLot(lot), lot.z);
+  group.position.set(lot.x, markerHeightForLot(), lot.z);
   group.visible = false;
   group.userData.viewLayer = layer;
   const mesh = layer === "obras"
@@ -155,8 +140,81 @@ export function applyHouseAlerts(
   }
 }
 
-/** Vegetação do entorno (v0.32.0): pés espalhados por seed; a qualidade
- *  (RF-32) decide quantos ficam visíveis, sem reconstruir a cena. */
+/** Marcadores de escassez e demanda de moradia (Fase F, plano §9.3): um
+ *  octaedro vermelho sobre a fábrica parada por falta de material e um
+ *  cone roxo sobre a casa da família que aguarda casa nova. Os marcadores
+ *  nascem e morrem com o estado do mundo (a escassez fecha, a demanda é
+ *  atendida) — as funções abaixo são chamadas a cada `syncWorld`, como
+ *  `applyHouseAlerts`, e a visibilidade também respeita a camada ligada. */
+const shortageMarkers = new Map<string, THREE.Group>();
+const housingDemandMarkers = new Map<string, THREE.Group>();
+
+function createLayerMarker(
+  x: number,
+  z: number,
+  layer: "escassez" | "demanda-moradia",
+  color: number,
+  cone: boolean,
+): THREE.Group {
+  const group = new THREE.Group();
+  group.position.set(x, markerHeightForLot(), z);
+  group.visible = false;
+  group.userData.viewLayer = layer;
+  const mesh = cone
+    ? new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.7, 8), material(color))
+    : new THREE.Mesh(new THREE.OctahedronGeometry(0.32), material(color));
+  if (cone) mesh.rotation.x = Math.PI;
+  mesh.castShadow = true;
+  group.add(mesh);
+  return group;
+}
+
+/** Escassez (Fase F): um marcador por escassez ativa, na fábrica parada.
+ *  A escassez fechada some do mapa no `syncWorld` seguinte. */
+export function applyShortageMarkers(scene: THREE.Scene, world: WorldState, options: ViewOptions) {
+  const markers = shortageMarkersFor(world.economy?.shortages ?? []);
+  const seen = new Set<string>();
+  for (const marker of markers) {
+    const key = `${marker.factoryId}:${marker.item}`;
+    seen.add(key);
+    let group = shortageMarkers.get(key);
+    if (!group) {
+      group = createLayerMarker(marker.x, marker.z, "escassez", SHORTAGE_MARKER_COLOR, false);
+      scene.add(group);
+      shortageMarkers.set(key, group);
+    }
+    group.visible = options.showShortage;
+  }
+  for (const [key, group] of shortageMarkers) {
+    if (!seen.has(key)) {
+      scene.remove(group);
+      shortageMarkers.delete(key);
+    }
+  }
+}
+
+/** Demanda de moradia (Fase F): um marcador por demanda aguardando ou em
+ *  obra, na casa da família que espera. A demanda atendida some do mapa. */
+export function applyHousingDemandMarkers(scene: THREE.Scene, world: WorldState, options: ViewOptions) {
+  const markers = housingDemandMarkersFor(world.growth?.demands ?? []);
+  const seen = new Set<string>();
+  for (const marker of markers) {
+    seen.add(marker.key);
+    let group = housingDemandMarkers.get(marker.key);
+    if (!group) {
+      group = createLayerMarker(marker.x, marker.z, "demanda-moradia", HOUSING_DEMAND_MARKER_COLOR, true);
+      scene.add(group);
+      housingDemandMarkers.set(marker.key, group);
+    }
+    group.visible = options.showHousingDemand;
+  }
+  for (const [key, group] of housingDemandMarkers) {
+    if (!seen.has(key)) {
+      scene.remove(group);
+      housingDemandMarkers.delete(key);
+    }
+  }
+}
 let vegetationGroup: THREE.Group | null = null;
 
 /** Mostra só a fração de pés de vegetação da qualidade atual (RF-32):
@@ -169,168 +227,69 @@ export function applyVegetationDensity(quality: GraphicsQuality) {
   });
 }
 
+/** Casas construídas (Fase A): o kit inicial já vem com as 7 casas prontas
+ *  e não há construção por demanda — a função fica como no-op de
+ *  compatibilidade (main.ts a chama a cada sincronização). */
 export function applyBuiltHouses(
-  houses: ReadonlyArray<string | { id: string; constructionProgress?: number }>,
+  _houses: ReadonlyArray<string | { id: string; constructionProgress?: number }>,
 ) {
-  const byId = new Map<string, number>();
-  for (const entry of houses) {
-    if (typeof entry === "string") byId.set(entry, 100);
-    else byId.set(entry.id, entry.constructionProgress ?? 100);
-  }
-  for (const [id, group] of futureHouseGroups) {
-    const progress = byId.get(id);
-    group.visible = progress !== undefined && progress >= 100;
-  }
-  for (const [id, patch] of futureLotPatches) {
-    patch.visible = !byId.has(id);
-  }
-  for (const [id, site] of futureConstructionSites) {
-    const progress = byId.get(id);
-    const underConstruction = progress !== undefined && progress < 100;
-    site.group.visible = underConstruction;
-    if (underConstruction) {
-      site.stages[0].visible = true;
-      site.stages[1].visible = progress >= 34;
-      site.stages[2].visible = progress >= 67;
-    }
-  }
-  // Pátio e portão da vila (v0.29.0): só com todas as casinhas prontas.
-  for (const village of cityLayout.villages) {
-    const group = villageCommonGroups.get(village.id);
-    if (!group) continue;
-    group.visible = village.units.every((unit) => (byId.get(unit.id) ?? 0) >= 100);
-  }
-  // Pátio, muro e portaria do condomínio (v0.30.0): só com todas as unidades prontas.
-  for (const condominium of cityLayout.condominiums) {
-    const group = condominiumCommonGroups.get(condominium.id);
-    if (!group) continue;
-    group.visible = condominium.units.every((unit) => (byId.get(unit.id) ?? 0) >= 100);
-  }
+  void _houses;
 }
 
-/** Canteiro de obra de um lote futuro (v0.27.0), nos tamanhos da casa final.
- *  Prédios (v0.28.0) passam as dimensões do bloco alto via `dims`. */
-function createConstructionSite(
-  lot: { id: string; x: number; z: number },
-  index: number,
-  dims?: { width: number; depth: number; height: number },
-) {
-  const group = new THREE.Group();
-  group.position.set(lot.x, 0, lot.z);
-  const width = dims?.width ?? 2.05 + (index % 3) * 0.5;
-  const depth = dims?.depth ?? 1.9 + (index % 2) * 0.5;
-  const height = dims?.height ?? 1.55 + (index % 4) * 0.25;
+/** Prédios do crescimento por demanda criados por syncWorld (Fase D): não
+ *  existem na cena inicial — o grupo nasce quando o registro aparece. */
+const growthHouseGroups = new Map<string, THREE.Group>();
+const growthBuildingGroups = new Map<string, THREE.Group>();
 
-  const stage1 = new THREE.Group();
-  stage1.add(box(width + 0.35, 0.22, depth + 0.35, 0xbdbdbd, 0, 0.11, 0));
-  stage1.add(box(0.75, 0.4, 0.55, 0xb5654d, width / 2 + 0.55, 0.2, depth / 2 - 0.3));
-  const sandPile = new THREE.Mesh(new THREE.ConeGeometry(0.55, 0.5, 10), material(0xd9c08a));
-  sandPile.position.set(-width / 2 - 0.5, 0.25, depth / 2 - 0.2);
-  sandPile.castShadow = true;
-  stage1.add(sandPile);
-
-  const stage2 = new THREE.Group();
-  const wallHeight = height * 0.55;
-  stage2.add(box(width, wallHeight, 0.12, 0xc08552, 0, wallHeight / 2, -depth / 2));
-  stage2.add(box(width, wallHeight, 0.12, 0xc08552, 0, wallHeight / 2, depth / 2));
-  stage2.add(box(0.12, wallHeight, depth, 0xc08552, -width / 2, wallHeight / 2, 0));
-  stage2.add(box(0.12, wallHeight, depth, 0xc08552, width / 2, wallHeight / 2, 0));
-  for (const sx of [-1, 1]) {
-    for (const sz of [-1, 1]) {
-      stage2.add(box(0.09, height * 1.15, 0.09, 0x8d6e63, sx * (width / 2 + 0.28), (height * 1.15) / 2, sz * (depth / 2 + 0.28)));
-    }
-  }
-  stage2.add(box(width + 0.7, 0.07, 0.4, 0xa1887f, 0, height * 1.05, -(depth / 2 + 0.28)));
-
-  const stage3 = new THREE.Group();
-  stage3.add(box(width, height, 0.12, 0xcfa06f, 0, height / 2, -depth / 2));
-  stage3.add(box(width, height, 0.12, 0xcfa06f, 0, height / 2, depth / 2));
-  stage3.add(box(0.12, height, depth, 0xcfa06f, -width / 2, height / 2, 0));
-  stage3.add(box(0.12, height, depth, 0xcfa06f, width / 2, height / 2, 0));
-  for (const offset of [-width / 3, 0, width / 3]) {
-    const beam = box(0.14, 0.12, Math.max(width, depth) * 1.15, 0x6d4c41, offset, height + 0.35, 0);
-    beam.rotation.x = 0.5;
-    stage3.add(beam);
-    const beam2 = box(Math.max(width, depth) * 1.15, 0.12, 0.14, 0x6d4c41, 0, height + 0.35, offset);
-    beam2.rotation.z = -0.5;
-    stage3.add(beam2);
-  }
-
-  group.add(stage1, stage2, stage3);
-  group.visible = false;
-  return { group, stages: [stage1, stage2, stage3] };
-}
+/** Cor do prédio de serviço por tipo (Fase D). */
+const GROWTH_BUILDING_COLORS: Record<string, number> = {
+  hospital: 0xe57373,
+  prefeitura: 0x64b5f6,
+  faculdade: 0xba68c8,
+  templo: 0xffd54f,
+  delegacia: 0x4db6ac,
+  bombeiros: 0xef5350,
+};
 
 /**
- * Prédio residencial com andares (v0.28.0): bloco alto com uma fileira de
- * janelas por andar (algumas acesas à noite), sacadas nos andares altos,
- * caixa d'água no teto e porta com cobertura. Registra parede/plaquinha nos
- * mesmos mapas das casas para conservação e posse funcionarem igual.
+ * Crescimento por demanda (Fase D, PLANO-FINAL §7): casas novas (canteiro
+ * com andaime visível pelo progresso da obra, casa pronta na entrega) e
+ * prédios de serviço (hospital, prefeitura, faculdade, templo, delegacia,
+ * bombeiros). Chamado a cada syncWorld; cria o grupo só na primeira vez
+ * que o registro aparece — sem recriar a cena. O andaime do canteiro some
+ * na entrega; depois disso a reforma (applyHouseConditions) assume.
  */
-function createApartmentBuilding(building: ApartmentBuildingLayout) {
-  const group = new THREE.Group();
-  group.position.set(building.x, 0, building.z);
-  group.name = building.id;
-  const width = 4.8;
-  const depth = 3.8;
-  const floorHeight = 1.15;
-  const height = building.floors * floorHeight;
-  const detail = houseDetailForId(building.id);
-  const wallColor = detail.paintWorn
-    ? new THREE.Color(detail.wallColor).lerp(new THREE.Color(0x9c9484), 0.45).getHex()
-    : detail.wallColor;
-  const wall = box(width, height, depth, wallColor);
-  houseWallMaterials.set(building.id, {
-    material: wall.material as THREE.MeshStandardMaterial,
-    baseColor: new THREE.Color(wallColor),
-  });
-  group.add(wall);
-  group.add(box(width + 0.4, 0.3, depth + 0.4, 0x34495e, 0, height + 0.15, 0));
-  const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.7, 12), material(0x90a4ae));
-  tank.position.set(width / 2 - 0.85, height + 0.65, 0.7);
-  tank.castShadow = true;
-  tank.userData.viewLayer = "detalhe";
-  group.add(tank);
-  const frontZ = -depth / 2 - 0.03;
-  group.add(box(0.95, 1.8, 0.12, 0x2c3e50, 0, 0.9, frontZ - 0.02));
-  group.add(box(1.5, 0.1, 0.65, detail.roofColor, 0, 2.02, frontZ - 0.32));
-  group.add(box(1.3, 0.12, 0.5, 0xbcaaa4, 0, 0.06, frontZ - 0.35));
-  const plaqueMaterial = new THREE.MeshStandardMaterial({ color: 0x9e9e9e, roughness: 0.6 });
-  housePlaqueMaterials.set(building.id, plaqueMaterial);
-  const mailPost = box(0.08, 0.55, 0.08, 0x6d4c41, width / 2 + 0.3, 0.28, frontZ - 0.85);
-  mailPost.userData.viewLayer = "detalhe";
-  group.add(mailPost);
-  const mailBox = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.22, 0.2), plaqueMaterial);
-  mailBox.position.set(width / 2 + 0.3, 0.66, frontZ - 0.85);
-  mailBox.castShadow = true;
-  mailBox.userData.viewLayer = "detalhe";
-  group.add(mailBox);
-  const windowXs = building.unitsPerFloor >= 2 ? [-1.75, -0.6, 0.6, 1.75] : [-1.4, 0, 1.4];
-  for (let floor = 0; floor < building.floors; floor += 1) {
-    const y = floor * floorHeight + floorHeight * 0.58;
-    windowXs.forEach((x, windowIndex) => {
-      group.add(glowBox(0.8, 0.62, 0.1, (floor * 3 + windowIndex) % 3 === 0, x, y, frontZ));
-      // Sacadas nos andares altos, nas janelas das pontas.
-      if (floor > 0 && (windowIndex === 0 || windowIndex === windowXs.length - 1)) {
-        const slab = box(1.0, 0.08, 0.45, 0xb0bec5, x, y - 0.42, frontZ - 0.22);
-        slab.userData.viewLayer = "detalhe";
-        group.add(slab);
-        const railing = box(1.0, 0.3, 0.05, 0x78909c, x, y - 0.22, frontZ - 0.42);
-        railing.userData.viewLayer = "detalhe";
-        group.add(railing);
-      }
-    });
+export function applyGrowthBuildings(scene: THREE.Scene, world: WorldState) {
+  const kitHouseIds = new Set<string>(cityLayout.houses.map((house) => house.id));
+  for (const house of world.houses ?? []) {
+    if (kitHouseIds.has(house.id)) continue;
+    const lot = houseLotById(house.id);
+    if (!lot) continue;
+    if (!growthHouseGroups.has(house.id)) {
+      const group = createHouse({ id: house.id, x: lot.x, z: lot.z }, growthHouseGroups.size, {
+        width: HOUSE_FOOTPRINT.w, depth: HOUSE_FOOTPRINT.d, height: 3.2,
+      });
+      group.name = `casa-crescimento-${house.id}`;
+      scene.add(group);
+      growthHouseGroups.set(house.id, group);
+    }
+    if ((house.constructionProgress ?? 100) < 100) {
+      const scaffold = houseScaffoldGroups.get(house.id);
+      if (scaffold) scaffold.visible = true;
+    }
   }
-  for (const x of [-width / 2 - 0.45, width / 2 + 0.45]) {
-    const bush = createBush(0.3);
-    bush.position.set(x, 0.26, frontZ - 0.3);
-    bush.userData.viewLayer = "detalhe";
-    group.add(bush);
+  for (const building of world.growth?.buildings ?? []) {
+    if (growthBuildingGroups.has(building.id)) continue;
+    const lot = lotById(building.lotId);
+    if (!lot) continue;
+    const layout = {
+      id: building.id, name: building.name, x: lot.x, z: lot.z,
+      color: GROWTH_BUILDING_COLORS[building.kind] ?? 0x90a4ae,
+    } as FactoryLayout;
+    const group = createFactory(layout, buildingSizeForLot(lot));
+    scene.add(group);
+    growthBuildingGroups.set(building.id, group);
   }
-  const label = createLabel(building.name, 0.82);
-  label.position.set(0, height + 1.15, 0);
-  group.add(label);
-  return group;
 }
 
 export function applyHouseConditions(houses: Array<{ id: string; condition: number; ownerId?: string | null; renovationStartedDay?: number; renovationProgress?: number }>) {
@@ -456,6 +415,8 @@ export function applyViewLayers(scene: THREE.Scene, options: ViewOptions) {
     else if (layer === "preco-terra") object.visible = options.showLandPrice;
     else if (layer === "obras") object.visible = options.showWorks;
     else if (layer === "alertas") object.visible = options.showAlerts;
+    else if (layer === "escassez") object.visible = options.showShortage;
+    else if (layer === "demanda-moradia") object.visible = options.showHousingDemand;
   });
 }
 
@@ -553,67 +514,160 @@ function box(width: number, height: number, depth: number, color: number, x = 0,
   return mesh;
 }
 
-function createFactory(factory: FactoryLayout) {
+/** Roda um deslocamento do mundo para o referencial local de um grupo
+ *  girado de `angle` (rotation.y): o grupo gira o conteúdo, então o
+ *  deslocamento precisa girar ao contrário. */
+function toLocal(dx: number, dz: number, angle: number) {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  return { x: dx * cos - dz * sin, z: dx * sin + dz * cos };
+}
+
+/** Ângulo (rotation.y) que deixa a porta do lote virada para a rua:
+ *  a frente do prédio é o lado +z local. */
+function facingAngle(facing: Facing): number {
+  return facing === "S" ? 0 : facing === "N" ? Math.PI : facing === "E" ? Math.PI / 2 : -Math.PI / 2;
+}
+
+/** Prédio de um local de trabalho do kit, no tamanho real do lote (lote
+ *  menos 2 m de recuo por lado) e virado para a sua rua. A porta, as
+ *  janelas e a doca ficam no lado +z local, que é a frente. */
+function createFactory(factory: FactoryLayout, size: { w: number; d: number }) {
+  const lot = lotById(factory.id);
+  const angle = facingAngle(lot?.facing ?? "S");
   const group = new THREE.Group();
   group.position.set(factory.x, 0, factory.z);
+  group.rotation.y = angle;
   group.name = factory.id;
   group.userData.factory = factory;
 
-  const building = box(4.1, 2.3, 3.1, factory.color);
+  const w = size.w;
+  const d = size.d;
+  const h = factory.id === "usina" ? 6 : 4.5;
+  const front = d / 2;
+  const building = box(w, h, d, factory.color);
   building.userData.factory = factory;
   group.add(building);
-  group.add(box(4.45, 0.32, 3.45, 0x34495e, 0, 2.45, 0));
-  group.add(box(0.65, 2.9, 0.65, 0xbdc3c7, -1.5, 3.55, -0.9));
-  const doorZ = factory.z < 0 ? 1.58 : -1.58;
-  const doorSign = factory.z < 0 ? 1 : -1;
-  group.add(box(1.15, 1.6, 0.12, 0x2c3e50, 0, 0.8, doorZ));
+  group.add(box(w + 0.4, 0.32, d + 0.4, 0x34495e, 0, h + 0.16, 0));
+  group.add(box(0.65, 2.9, 0.65, 0xbdc3c7, -w / 2 + 0.7, h + 1.45, -d / 2 + 0.7));
+  group.add(box(1.15, 1.6, 0.12, 0x2c3e50, 0, 0.8, front + 0.06));
   // RF-31 (v0.14.0): janelas da frente e das laterais, algumas acesas à noite.
   const detail = factoryDetailForId(factory.id);
-  const frontXs = [-1.5, 1.5];
-  frontXs.forEach((x, index) => {
-    group.add(glowBox(0.85, 0.7, 0.1, detail.litSideWindows[index], x, 1.6, doorZ));
-  });
-  for (const sideX of [-2.06, 2.06]) {
-    group.add(glowBox(0.1, 0.6, 0.85, detail.litSideWindows[sideX < 0 ? 0 : 1], sideX, 1.55, 0));
+  for (const x of [-w / 4, w / 4]) {
+    group.add(glowBox(0.85, 0.7, 0.1, detail.litSideWindows[x < 0 ? 0 : 1], x, h * 0.6, front + 0.05));
+  }
+  for (const sideX of [-w / 2 - 0.05, w / 2 + 0.05]) {
+    group.add(glowBox(0.1, 0.6, 0.85, detail.litSideWindows[sideX < 0 ? 0 : 1], sideX, h * 0.55, 0));
   }
   if (detail.hasRoofVent) {
-    group.add(box(0.7, 0.5, 0.7, 0x90a4ae, 1.3, 2.8, 0.7));
+    group.add(box(0.7, 0.5, 0.7, 0x90a4ae, w / 4, h + 0.45, d / 4));
   }
   // Doca de carga no lado da porta: plataforma, caixas e barril.
-  group.add(box(2.8, 0.18, 0.95, 0x9e9e9e, 0, 0.09, doorZ + doorSign * 0.5));
+  group.add(box(Math.min(w * 0.6, 6), 0.18, 0.95, 0x9e9e9e, 0, 0.09, front + 0.5));
   const crateSpots = [[-1.15, 0.35], [1.2, 0.35], [-1.1, 0.75]] as const;
   for (let i = 0; i < detail.crateCount; i += 1) {
     const [cx, cy] = crateSpots[i % crateSpots.length];
-    group.add(box(0.55, 0.5, 0.55, i % 2 ? 0xa1887f : 0x8d6e63, cx, 0.18 + cy * 0.5, doorZ + doorSign * 0.5));
+    group.add(box(0.55, 0.5, 0.55, i % 2 ? 0xa1887f : 0x8d6e63, cx, 0.18 + cy * 0.5, front + 0.5));
   }
   if (detail.hasBarrel) {
     const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.62, 12), material(0x607d8b));
-    barrel.position.set(1.85, 0.31, doorZ + doorSign * 0.45);
+    barrel.position.set(1.85, 0.31, front + 0.45);
     barrel.castShadow = true;
     group.add(barrel);
   }
   // RF-31 (v0.32.0): portaria na entrada — guarita ao lado da porta, com
-  // janela (acesa à noite quando windowLit), telhado e cancela.
+  // janela (acesa à noite quando windowLit), telhado e cancela. A posição
+  // vem do layout (mundo) e é convertida para o referencial local do grupo.
   const gatehouse = factoryGatehouseForId(factory.id);
   const gatePos = factoryGatehousePosition(factory);
-  const gateX = gatePos.x - factory.x;
-  const gateZ = gatePos.z - factory.z;
-  const booth = box(0.95, 1.15, 0.95, 0xe8dcc3, gateX, 0.58, gateZ);
+  const gateLocal = toLocal(gatePos.x - factory.x, gatePos.z - factory.z, angle);
+  const booth = box(0.95, 1.15, 0.95, 0xe8dcc3, gateLocal.x, 0.58, gateLocal.z);
   booth.userData.viewLayer = "detalhe";
   group.add(booth);
-  const boothRoof = box(1.15, 0.12, 1.15, 0x6d4c41, gateX, 1.22, gateZ);
+  const boothRoof = box(1.15, 0.12, 1.15, 0x6d4c41, gateLocal.x, 1.22, gateLocal.z);
   boothRoof.userData.viewLayer = "detalhe";
   group.add(boothRoof);
-  const boothWindow = glowBox(0.6, 0.45, 0.06, gatehouse.windowLit, gateX, 0.65, gateZ + doorSign * 0.5);
+  const boothWindow = glowBox(0.6, 0.45, 0.06, gatehouse.windowLit, gateLocal.x, 0.65, gateLocal.z + 0.5);
   boothWindow.userData.viewLayer = "detalhe";
   group.add(boothWindow);
   if (gatehouse.hasBarrier) {
-    const arm = box(1.7, 0.08, 0.08, 0xe74c3c, gateX - gatehouse.side * 0.85, 0.95, gateZ);
+    const arm = box(1.7, 0.08, 0.08, 0xe74c3c, gateLocal.x - gatehouse.side * 0.85, 0.95, gateLocal.z);
     arm.userData.viewLayer = "detalhe";
     group.add(arm);
   }
   const label = createLabel(factory.name, .82);
-  label.position.set(0, 3.55, 0);
+  label.position.set(0, h + 1.1, 0);
+  group.add(label);
+  // Fase E (§8.3.2): prédio com cara de prédio — placa com nome na fachada
+  // (forma + texto), caixa d'água e antena no telhado, por unidade.
+  const buildingDetail = buildingDetailForId(factory.id, factory.name);
+  const plate = box(Math.min(w * 0.6, 3.4), 0.45, 0.08, 0x37474f, 0, h - 0.5, front + 0.06);
+  plate.userData.viewLayer = "detalhe";
+  group.add(plate);
+  if (buildingDetail.hasWaterTank) {
+    const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.9, 12), material(0x5d4037));
+    tank.position.set(-w / 4, h + 0.65, -d / 4);
+    tank.castShadow = true;
+    tank.userData.viewLayer = "detalhe";
+    group.add(tank);
+  }
+  if (buildingDetail.hasAntenna) {
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 1.6, 6), material(0x37474f));
+    mast.position.set(w / 4, h + 0.8, -d / 4);
+    mast.userData.viewLayer = "detalhe";
+    group.add(mast);
+  }
+  return group;
+}
+
+/** Sítio de recurso do kit (fazenda, mata, pedreira): não é prédio — é o
+ *  terreno de trabalho em si. O grupo leva o id da fábrica para a seleção
+ *  continuar funcionando, com o rótulo do nome do local. */
+function createResourceSite(factory: FactoryLayout) {
+  const site = resourceSites.find((item) => item.id === factory.id);
+  const group = new THREE.Group();
+  group.position.set(factory.x, 0, factory.z);
+  group.name = factory.id;
+  group.userData.factory = factory;
+  const w = site?.w ?? 40;
+  const d = site?.d ?? 18;
+  if (factory.id === "fazenda") {
+    // Canteiros de plantio em fileiras + celeiro no canto sudoeste.
+    for (let row = -1; row <= 1; row += 1) {
+      group.add(box(w * 0.8, 0.12, 2.4, row === 0 ? 0x9ccc65 : 0x8d6e63, 0, 0.06, row * 4));
+    }
+    group.add(box(6, 3.2, 5, 0x8d5a3b, -w / 2 + 4, 1.6, -d / 2 + 2.5));
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(4.6, 2, 4), material(0x6b4423));
+    roof.position.set(-w / 2 + 4, 4.2, -d / 2 + 2.5);
+    roof.rotation.y = Math.PI / 4;
+    roof.castShadow = true;
+    group.add(roof);
+  } else if (factory.id === "mata") {
+    // Clareira com árvores espalhadas (determinístico por seed fixa).
+    let seed = 7;
+    const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    for (let i = 0; i < 10; i += 1) {
+      const tree = createTree(i % 3 === 0 ? "pine" : "round");
+      tree.position.set((rand() - 0.5) * (w - 6), 0, (rand() - 0.5) * (d - 6));
+      tree.userData.viewLayer = "detalhe";
+      group.add(tree);
+    }
+    group.add(box(3, 0.1, 3, 0xd7c7a5, 0, 0.05, 0));
+  } else {
+    // Pedreira: rochas e um barracão.
+    let seed = 13;
+    const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    for (let i = 0; i < 6; i += 1) {
+      const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(1 + rand() * 0.8), material(0x90a4ae));
+      rock.position.set((rand() - 0.5) * (w - 8), 0.6, (rand() - 0.5) * (d - 6));
+      rock.castShadow = true;
+      group.add(rock);
+    }
+    group.add(box(5, 2.6, 4, 0x9a9a9a, w / 2 - 5, 1.3, -d / 2 + 4));
+    group.add(box(5.3, 0.2, 4.3, 0x5a5a5a, w / 2 - 5, 2.7, -d / 2 + 4));
+  }
+  const label = createLabel(factory.name, .82);
+  label.position.set(0, 4, 0);
   group.add(label);
   return group;
 }
@@ -625,14 +679,19 @@ function createHouse(
 ) {
   const group = new THREE.Group();
   group.position.set(house.x, 0, house.z);
-  // Tamanhos seguem o índice (mesma fórmula de buildingFootprints em shared/layout.ts).
-  // Casinha de vila (v0.29.0) passa o tamanho fixo (VILLAGE_UNIT_SIZE), igual ao footprint.
-  const width = dims?.width ?? 2.05 + (index % 3) * 0.5;
-  const depth = dims?.depth ?? 1.9 + (index % 2) * 0.5;
-  const height = dims?.height ?? 1.55 + (index % 4) * 0.25;
+  // A porta da casa fica no lado -z local; a casa gira para virar a porta
+  // para a sua rua (S → π, N → 0).
+  const lot = houseLotById(house.id);
+  group.rotation.y = lot?.facing === "S" ? Math.PI : 0;
+  // Tamanho real do kit: 8×10 m (HOUSE_FOOTPRINT), altura fixa 3,2 m.
+  const width = dims?.width ?? HOUSE_FOOTPRINT.w;
+  const depth = dims?.depth ?? HOUSE_FOOTPRINT.d;
+  const height = dims?.height ?? 3.2;
   // RF-31 (v0.14.0): cores e decoração determinísticos por casa (shared/cityDetail.ts).
   // v0.18.0: pintura gasta dessatura a parede; garagem ao lado em ~40% das casas.
+  // Fase E (§8.3.1): telhado, varanda, cerca e quintal vêm do kit modular.
   const detail = houseDetailForId(house.id);
+  const kit = houseKitDetailForId(house.id);
   const wallColor = detail.paintWorn
     ? new THREE.Color(detail.wallColor).lerp(new THREE.Color(0x9c9484), 0.45).getHex()
     : detail.wallColor;
@@ -643,10 +702,7 @@ function createHouse(
     baseColor: new THREE.Color(wallColor),
   });
   group.add(wall);
-  const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(width, depth) * 0.78, 0.95, 4), material(detail.roofColor));
-  roof.position.y = height + 0.48;
-  roof.rotation.y = Math.PI / 4;
-  roof.castShadow = true;
+  const roof = createRoof(kit.roofKind, width, depth, height, detail.roofColor);
   group.add(roof);
   if (detail.hasChimney) {
     group.add(box(0.28, 0.75, 0.28, 0x90a4ae, width * 0.28, height + 0.55, 0.15));
@@ -685,41 +741,22 @@ function createHouse(
     acGroup.add(box(0.05, 0.38, 0.5, 0x546e7a, 0.15, 0, 0));
     group.add(acGroup);
   }
-  // Degrau da porta e varanda em algumas casas.
+  // Degrau da porta e varanda do kit modular (Fase E).
   group.add(box(0.75, 0.12, 0.4, 0xbcaaa4, 0, 0.06, frontZ - 0.18));
-  if (detail.hasPorch) {
-    group.add(box(width * 0.72, 0.09, 0.75, 0xd7ccc8, 0, 0.05, frontZ - 0.4));
-    for (const x of [-width * 0.3, width * 0.3]) {
-      group.add(box(0.12, 1.25, 0.12, 0x8d6e63, x, 0.62, frontZ - 0.7));
-    }
-    group.add(box(width * 0.8, 0.09, 0.95, detail.roofColor, 0, 1.32, frontZ - 0.42));
+  if (detail.hasPorch || kit.porchKind !== "nenhuma") {
+    group.add(createPorch(kit.porchKind === "nenhuma" ? "aberta" : kit.porchKind, width, frontZ, detail.roofColor));
   }
-  // Jardim da frente: canteiro verde, arbustos, florzinhas e cerca baixa com vão na porta.
-  // Camada "detalhe" (RF-32): jardim e árvore somem juntos na opção de vista.
+  // Jardim/quintal e cerca do kit modular (Fase E): o jardim antigo vira
+  // peça do kit (grama/flores/horta/pedras) e a cerca tem 4 estilos.
   if (detail.hasGarden) {
-    const garden = box(width + 0.8, 0.06, 1.0, 0x558b2f, 0, 0.03, frontZ - 0.75);
-    garden.castShadow = false;
-    garden.userData.viewLayer = "detalhe";
-    group.add(garden);
+    group.add(createYard(kit.yardKind, width, frontZ, index));
     for (const x of [-width / 2 - 0.15, width / 2 + 0.15]) {
       const bush = createBush(0.24);
       bush.position.set(x, 0.22, frontZ - 0.85);
       bush.userData.viewLayer = "detalhe";
       group.add(bush);
     }
-    const flowerColors = [0xef5350, 0xffca28, 0xab47bc];
-    [-0.7, 0, 0.7].forEach((offset, flowerIndex) => {
-      const flower = box(0.13, 0.16, 0.13, flowerColors[(index + flowerIndex) % flowerColors.length], offset * width * 0.55, 0.14, frontZ - 1.05);
-      flower.userData.viewLayer = "detalhe";
-      group.add(flower);
-    });
-    const fenceZ = frontZ - 1.3;
-    const fenceLength = width / 2 + 0.35;
-    for (const fenceX of [-(0.55 + fenceLength / 2), 0.55 + fenceLength / 2]) {
-      const fence = box(fenceLength, 0.34, 0.07, detail.fenceColor, fenceX, 0.17, fenceZ);
-      fence.userData.viewLayer = "detalhe";
-      group.add(fence);
-    }
+    group.add(createFence(kit.fenceKind, width, frontZ - 1.3, detail.fenceColor));
   }
   if (detail.hasGarage) {
     // Garagem simples ao lado da casa: caixa baixa, telha plana e portão na frente.
@@ -734,7 +771,8 @@ function createHouse(
     group.add(garage);
   }
   if (detail.treeKind !== "none") {
-    const tree = createTree(detail.treeKind);
+    // Fase E (§8.3.3): árvore por espécie, não só redonda/pinheiro.
+    const tree = createSpeciesTree(treeSpeciesForSpot(house.x, house.z));
     // Com garagem à direita, a árvore muda para o lado esquerdo para não nascer dentro dela.
     const treeSide = detail.hasGarage && detail.garageSide === 1 ? -1 : 1;
     tree.position.set(treeSide * (width / 2 + 0.95), 0, -depth / 2 + 0.5);
@@ -853,44 +891,6 @@ function createPlayground() {
   return group;
 }
 
-/** Píer com barco (RF-31, v0.25.0): tábuas sobre a praia até o mar, postes
- *  descendo à água e um barquinho ancorado no fim. Cenário por enquanto
- *  (pesca/transporte são da Fase 5); camada "detalhe". */
-function createPier() {
-  const pier = pierLayout();
-  const group = new THREE.Group();
-  group.userData.viewLayer = "detalhe";
-  const length = pier.zEnd - pier.zStart;
-  const deck = box(pier.width, 0.12, length, 0x8d6e63, pier.x, 0.55, pier.zStart + length / 2);
-  group.add(deck);
-  for (let z = pier.zStart + 0.7; z <= pier.zEnd; z += 1.6) {
-    for (const sideX of [-pier.width / 2 + 0.12, pier.width / 2 - 0.12]) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 1.15, 8), material(0x5d4037));
-      post.position.set(pier.x + sideX, 0.05, z);
-      post.castShadow = true;
-      group.add(post);
-    }
-  }
-  const boat = new THREE.Group();
-  boat.name = "barco-comercio";
-  boat.position.set(pier.boat.x, -0.15, pier.boat.z);
-  boat.rotation.y = pier.boat.angle;
-  boat.add(box(1.1, 0.45, 2.4, 0x6d4c41, 0, 0.22, 0));
-  const bow = new THREE.Mesh(new THREE.ConeGeometry(0.55, 0.9, 4), material(0x6d4c41));
-  bow.position.set(0, 0.22, 1.6);
-  bow.rotation.x = Math.PI / 2;
-  bow.rotation.y = Math.PI / 4;
-  bow.castShadow = true;
-  boat.add(bow);
-  boat.add(box(0.85, 0.5, 0.85, 0xf5f5f5, 0, 0.68, -0.5));
-  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 1.8, 8), material(0x795548));
-  mast.position.set(0, 1.3, 0.45);
-  mast.castShadow = true;
-  boat.add(mast);
-  group.add(boat);
-  return group;
-}
-
 function createResource(kind: ResourceKind, radius: number) {
   const group = new THREE.Group();
   if (kind === "wood") {
@@ -923,10 +923,12 @@ function addIslandSurroundings(scene: THREE.Scene, grid: TerrainGrid) {
   sea.position.y = -0.45;
   sea.name = "mar";
   scene.add(sea);
-  const beach = box(cityLayout.width + 7, 0.18, cityLayout.depth + 7, 0xe8d8a8, 0, -0.18, 0);
-  beach.castShadow = false;
-  beach.name = "praia";
-  scene.add(beach);
+  // Laje de terra sob a cidade (a "praia" antiga virou terreno: a cidade
+  // não fica mais na areia; o mar só aparece no zoom de ilha/arquipélago).
+  const ground = box(cityLayout.width + 7, 0.18, cityLayout.depth + 7, 0x7a9e4f, 0, -0.18, 0);
+  ground.castShadow = false;
+  ground.name = "terreno";
+  scene.add(ground);
 
   // Hidrologia e segunda ilha (Fase 0.5, v0.31.0): o rio desce do pico até a
   // foz, o lago fica fora do núcleo e a Ilha da Gaivota aparece a leste, a
@@ -1356,18 +1358,35 @@ export function createCity(procedural?: ProceduralWorld, seed?: number) {
   const terrainGrid = seed !== undefined ? generateTerrain(seed) : undefined;
   if (terrainGrid) addIslandSurroundings(scene, terrainGrid);
   scene.add(box(cityLayout.width, 0.25, cityLayout.depth, 0x77b255, 0, -0.13, 0));
-  scene.add(box(cityLayout.width, 0.06, 2.3, 0x3d454d, 0, 0.03, 0));
-  scene.add(box(2.3, 0.06, cityLayout.depth, 0x3d454d, 0, 0.035, 0));
-  for (let x = -24; x <= 24; x += 2.4) scene.add(box(0.9, 0.08, 0.14, 0xffffff, x, 0.08, 0));
-  for (let z = -17; z <= 17; z += 2.4) scene.add(box(0.14, 0.08, 0.9, 0xffffff, 0, 0.085, z));
-  // RF-31 (v0.14.0): calçadas claras nas laterais das ruas e postes de luz.
-  for (const side of [-1.45, 1.45]) {
-    const sidewalkH = box(cityLayout.width, 0.05, 0.55, 0xb0bec5, 0, 0.04, side);
-    sidewalkH.castShadow = false;
-    scene.add(sidewalkH);
-    const sidewalkV = box(0.55, 0.05, cityLayout.depth, 0xb0bec5, side, 0.045, 0);
-    sidewalkV.castShadow = false;
-    scene.add(sidewalkV);
+  // Grade de ruas (Fase A): 12 ruas nomeadas — pista de 7 m com calçadas
+  // de 2 m nas laterais e faixa central tracejada. As ruas norte-sul ficam
+  // 0,005 m acima das leste-oeste para não brigarem no cruzamento.
+  for (const street of streets) {
+    const isEW = street.axis === "x";
+    const length = isEW ? cityLayout.width : cityLayout.depth;
+    const roadY = isEW ? 0.03 : 0.035;
+    const road = box(isEW ? length : 7, 0.06, isEW ? 7 : length, 0x3d454d,
+      isEW ? 0 : street.at, roadY, isEW ? street.at : 0);
+    scene.add(road);
+    const sidewalkY = isEW ? 0.04 : 0.045;
+    for (const side of [-4.5, 4.5]) {
+      const sidewalk = box(isEW ? length : 2, 0.05, isEW ? 2 : length, 0xb0bec5,
+        isEW ? 0 : street.at + side, sidewalkY, isEW ? street.at + side : 0);
+      sidewalk.castShadow = false;
+      scene.add(sidewalk);
+    }
+    // Faixa central tracejada ao longo da rua.
+    const dashCount = Math.floor((length - 10) / 12);
+    for (let i = 0; i < dashCount; i += 1) {
+      const along = -length / 2 + 8 + i * 12;
+      scene.add(box(isEW ? 5 : 0.14, 0.08, isEW ? 0.14 : 5, 0xffffff,
+        isEW ? along : street.at, 0.08, isEW ? street.at : along));
+    }
+    // Nome da rua na ponta da via.
+    const nameLabel = createLabel(street.name, 0.8);
+    nameLabel.position.set(isEW ? -length / 2 + 12 : street.at, 1.2, isEW ? street.at : -length / 2 + 12);
+    nameLabel.userData.viewLayer = "detalhe";
+    scene.add(nameLabel);
   }
   for (const lamp of streetLampPositions()) {
     const lampGroup = createStreetLamp();
@@ -1397,9 +1416,20 @@ export function createCity(procedural?: ProceduralWorld, seed?: number) {
     signGroup.userData.viewLayer = "detalhe";
     scene.add(signGroup);
   }
-  // RF-31 (v0.25.0): parquinho a leste da praça e píer com barco ao sul.
+  // Fase E (§8.3.3): hidrantes por quarteirão e faixas de pedestre nos
+  // cruzamentos da grade — rua com vida, na camada "detalhe".
+  for (const hydrant of hydrantPositions()) {
+    const hydrantGroup = createHydrant();
+    hydrantGroup.position.set(hydrant.x, 0, hydrant.z);
+    scene.add(hydrantGroup);
+  }
+  for (const crosswalk of crosswalkPositions()) {
+    const crosswalkGroup = createCrosswalk(crosswalk.axis);
+    crosswalkGroup.position.set(crosswalk.x, 0.06, crosswalk.z);
+    scene.add(crosswalkGroup);
+  }
+  // Parquinho a leste da praça (o píer com barco foi adiado para depois da 1.4.0).
   scene.add(createPlayground());
-  scene.add(createPier());
   // RF-31 (v0.18.0): quadrazinha com piso, linhas de contorno, meio-campo e círculo central.
   {
     const court = sportsCourtRect();
@@ -1426,13 +1456,20 @@ export function createCity(procedural?: ProceduralWorld, seed?: number) {
     scene.add(courtGroup);
   }
 
-  // Praça onde moradores relaxam e socializam.
-  const plaza = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.5, .12, 36), material(0xd7c7a5));
-  plaza.position.set(cityLayout.plaza.x, .06, cityLayout.plaza.z);
+  // Praça onde moradores relaxam e socializam: laje retangular de 40×30 m
+  // com fonte circular de 6 m no centro (o obstáculo do caminho).
+  const plaza = box(cityLayout.plaza.w, 0.12, cityLayout.plaza.d, 0xd7c7a5, cityLayout.plaza.x, 0.06, cityLayout.plaza.z);
   plaza.receiveShadow = true;
   scene.add(plaza);
-  const fountain = new THREE.Mesh(new THREE.CylinderGeometry(.72, .85, .55, 24), material(0x4fc3f7));
-  fountain.position.set(cityLayout.plaza.x, .34, cityLayout.plaza.z);
+  // Caminhos internos da praça (Fase B): cruz de passeio de 2 m ligando as
+  // quatro bordas — é por onde se anda dentro da praça.
+  for (const path of plazaPaths()) {
+    const walk = box(path.w, 0.05, path.d, 0xcbbf9f, path.x, 0.09, path.z);
+    walk.castShadow = false;
+    scene.add(walk);
+  }
+  const fountain = new THREE.Mesh(new THREE.CylinderGeometry(3, 3.2, 0.55, 24), material(0x4fc3f7));
+  fountain.position.set(cityLayout.plaza.x, 0.34, cityLayout.plaza.z);
   fountain.castShadow = true;
   scene.add(fountain);
   const plazaLabel = createLabel("Praça", .62);
@@ -1449,227 +1486,74 @@ export function createCity(procedural?: ProceduralWorld, seed?: number) {
   for (const angle of [0.15, 1.7, 3.3, 4.9]) {
     const bush = createBush(0.3, 0x2e7d32);
     bush.position.set(
-      cityLayout.plaza.x + Math.cos(angle) * 2.35,
+      cityLayout.plaza.x + Math.cos(angle) * 5,
       0.26,
-      cityLayout.plaza.z + Math.sin(angle) * 2.35,
+      cityLayout.plaza.z + Math.sin(angle) * 5,
     );
     bush.userData.viewLayer = "detalhe";
     scene.add(bush);
   }
-  for (const [dx, dz] of [[-2.15, -2.15], [2.15, 2.15]] as const) {
+  for (const [dx, dz] of [[-17, -12], [17, 12]] as const) {
     const lampGroup = createStreetLamp();
     lampGroup.position.set(cityLayout.plaza.x + dx, 0, cityLayout.plaza.z + dz);
     lampGroup.userData.viewLayer = "detalhe";
     scene.add(lampGroup);
   }
 
-  // Escola (v0.7.0): prédio simples com pátio em frente, onde os estudantes ficam visíveis.
+  // Escola (v0.7.0): prédio de 1 sala no lote de 18×20 m, com pátio em
+  // frente, onde os estudantes ficam visíveis. A porta fica no lado +z
+  // (o lote é de frente para o sul, Rua da Praça Sul).
   {
     const school = cityLayout.school;
+    const schoolLot = lotById(school.id)!;
+    const schoolSize = buildingSizeForLot(schoolLot);
+    const w = schoolSize.w;
+    const d = schoolSize.d;
+    const h = 3.5;
     const group = new THREE.Group();
     group.position.set(school.x, 0, school.z);
     group.name = school.id;
-    group.add(box(5.2, 2.6, 3.2, school.color));
-    group.add(box(5.6, 0.32, 3.6, 0x34495e, 0, 2.75, 0));
-    group.add(box(1.15, 1.7, 0.12, 0x2c3e50, 0, 0.85, 1.66));
-    group.add(box(1.6, 0.14, 0.5, 0xbcaaa4, 0, 0.07, 1.85));
-    [-1.8, 1.8].forEach((x, windowIndex) => {
-      group.add(glowBox(0.95, 0.75, 0.1, windowIndex === 0, x, 1.7, 1.62));
+    group.add(box(w, h, d, school.color));
+    group.add(box(w + 0.4, 0.32, d + 0.4, 0x34495e, 0, h + 0.16, 0));
+    group.add(box(1.15, 1.7, 0.12, 0x2c3e50, 0, 0.85, d / 2 + 0.06));
+    group.add(box(1.6, 0.14, 0.5, 0xbcaaa4, 0, 0.07, d / 2 + 0.25));
+    [-w / 4, w / 4].forEach((x, windowIndex) => {
+      group.add(glowBox(0.95, 0.75, 0.1, windowIndex === 0, x, h * 0.55, d / 2 + 0.05));
     });
-    for (const x of [-2.9, 2.9]) {
+    for (const x of [-w / 2 - 0.5, w / 2 + 0.5]) {
       const bush = createBush(0.3);
-      bush.position.set(x, 0.26, 1.9);
+      bush.position.set(x, 0.26, d / 2 + 0.9);
       bush.userData.viewLayer = "detalhe";
       group.add(bush);
     }
     const schoolTree = createTree("round");
-    schoolTree.position.set(3.4, 0, 2.8);
+    schoolTree.position.set(w / 2 - 1, 0, d / 2 + 1.5);
     schoolTree.userData.viewLayer = "detalhe";
     group.add(schoolTree);
-    const yard = box(5.4, 0.05, 1.8, 0xd7c7a5, 0, 0.03, 2.6);
+    const yard = box(w + 0.4, 0.05, 1.8, 0xd7c7a5, 0, 0.03, d / 2 + 0.9);
     yard.castShadow = false;
     group.add(yard);
     const schoolLabel = createLabel(school.name, .82);
-    schoolLabel.position.set(0, 3.6, 0);
+    schoolLabel.position.set(0, h + 1.1, 0);
     group.add(schoolLabel);
     scene.add(group);
   }
 
-  // Faculdade e Curso Técnico (v0.9.0): prédio mais alto que a escola, com
-  // duas fileiras de janelas e pátio em frente, onde os universitários ficam visíveis.
-  {
-    const college = cityLayout.college;
-    const group = new THREE.Group();
-    group.position.set(college.x, 0, college.z);
-    group.name = college.id;
-    group.add(box(5.6, 3.4, 3.2, college.color));
-    group.add(box(6.0, 0.32, 3.6, 0x34495e, 0, 3.55, 0));
-    group.add(box(1.15, 1.7, 0.12, 0x2c3e50, 0, 0.85, 1.66));
-    group.add(box(1.6, 0.14, 0.5, 0xbcaaa4, 0, 0.07, 1.85));
-    let collegeWindow = 0;
-    for (const y of [1.6, 2.6]) {
-      for (const x of [-1.9, -0.65, 0.65, 1.9]) {
-        group.add(glowBox(0.85, 0.7, 0.1, collegeWindow % 3 === 0, x, y, 1.62));
-        collegeWindow += 1;
-      }
+  // Locais de trabalho do kit: a escola tem bloco próprio acima; fazenda,
+  // mata e pedreira são sítios de recurso (não prédios); os demais viram
+  // prédio no tamanho real do lote, virado para a sua rua.
+  for (const factory of cityLayout.factories) {
+    if (factory.id === "escola") continue;
+    if (resourceSites.some((site) => site.id === factory.id)) {
+      scene.add(createResourceSite(factory));
+      continue;
     }
-    for (const x of [-3.1, 3.1]) {
-      const bush = createBush(0.3, 0x2e7d32);
-      bush.position.set(x, 0.26, 1.9);
-      bush.userData.viewLayer = "detalhe";
-      group.add(bush);
-    }
-    const collegeTree = createTree("pine");
-    collegeTree.position.set(-3.6, 0, 2.8);
-    collegeTree.userData.viewLayer = "detalhe";
-    group.add(collegeTree);
-    const yard = box(5.8, 0.05, 1.8, 0xd7c7a5, 0, 0.03, 2.6);
-    yard.castShadow = false;
-    group.add(yard);
-    const collegeLabel = createLabel(college.name, .82);
-    collegeLabel.position.set(0, 4.4, 0);
-    group.add(collegeLabel);
-    scene.add(group);
+    const lot = lotById(factory.id);
+    scene.add(createFactory(factory, lot ? buildingSizeForLot(lot) : { w: 12, d: 10 }));
   }
-
-  for (const factory of cityLayout.factories) scene.add(createFactory(factory));
-  cityLayout.houses.forEach((house, index) => scene.add(createHouse(house, index)));
-  // Lotes futuros (v0.24.0): a casa já é montada, mas nasce oculta mostrando só
-  // o terreno vazio; applyBuiltHouses revela quando o save a registra construída.
-  cityLayout.futureHouseLots.forEach((lot, lotIndex) => {
-    const group = createHouse(lot, cityLayout.houses.length + lotIndex);
-    group.visible = false;
-    futureHouseGroups.set(lot.id, group);
-    scene.add(group);
-    const patch = box(3.4, 0.06, 3.0, 0xcbbf9f, lot.x, 0.03, lot.z);
-    patch.castShadow = false;
-    patch.userData.viewLayer = "detalhe";
-    futureLotPatches.set(lot.id, patch);
-    scene.add(patch);
-    // Obra por etapas (v0.27.0): canteiro oculto até a obra começar no save.
-    const site = createConstructionSite(lot, cityLayout.houses.length + lotIndex);
-    futureConstructionSites.set(lot.id, site);
-    scene.add(site.group);
-  });
-  // Prédios com andares (v0.28.0): mesma revelação por lote — terreno vazio,
-  // canteiro proporcional ao bloco e prédio pronto quando o save registra.
-  cityLayout.apartmentBuildings.forEach((building) => {
-    const group = createApartmentBuilding(building);
-    group.visible = false;
-    futureHouseGroups.set(building.id, group);
-    scene.add(group);
-    const patch = box(5.6, 0.06, 4.6, 0xcbbf9f, building.x, 0.03, building.z);
-    patch.castShadow = false;
-    patch.userData.viewLayer = "detalhe";
-    futureLotPatches.set(building.id, patch);
-    scene.add(patch);
-    const site = createConstructionSite(
-      building,
-      cityLayout.houses.length + cityLayout.futureHouseLots.length,
-      { width: 4.8, depth: 3.8, height: building.floors * 1.15 },
-    );
-    futureConstructionSites.set(building.id, site);
-    scene.add(site.group);
-  });
-  // Vilas (v0.29.0): casinhas menores ao redor do pátio comum, com a mesma
-  // revelação por lote; o pátio pavimentado e o portão de entrada só
-  // aparecem quando todas as casinhas ficam prontas (applyBuiltHouses).
-  for (const village of cityLayout.villages) {
-    for (const unit of village.units) {
-      const group = createHouse(unit, 0, VILLAGE_UNIT_SIZE);
-      group.visible = false;
-      futureHouseGroups.set(unit.id, group);
-      scene.add(group);
-      const patch = box(2.6, 0.06, 2.4, 0xcbbf9f, unit.x, 0.03, unit.z);
-      patch.castShadow = false;
-      patch.userData.viewLayer = "detalhe";
-      futureLotPatches.set(unit.id, patch);
-      scene.add(patch);
-      const site = createConstructionSite(unit, 0, VILLAGE_UNIT_SIZE);
-      futureConstructionSites.set(unit.id, site);
-      scene.add(site.group);
-    }
-    const common = new THREE.Group();
-    common.position.set(village.x, 0, village.z);
-    common.visible = false;
-    const courtyard = box(5.6, 0.05, 4.8, 0xd7c7a5, 0, 0.03, 0.2);
-    courtyard.castShadow = false;
-    courtyard.userData.viewLayer = "detalhe";
-    common.add(courtyard);
-    // Portão de entrada ao sul do pátio: dois postes e a viga, com a placa da vila.
-    for (const postX of [-0.85, 0.85]) {
-      common.add(box(0.18, 1.7, 0.18, 0x6d4c41, postX, 0.85, 3.0));
-    }
-    common.add(box(1.9, 0.18, 0.18, 0x6d4c41, 0, 1.7, 3.0));
-    const villageLabel = createLabel(village.name, 0.7);
-    villageLabel.position.set(0, 2.3, 3.0);
-    common.add(villageLabel);
-    for (const bushX of [-2.3, 2.3]) {
-      const bush = createBush(0.26);
-      bush.position.set(bushX, 0.24, 2.4);
-      bush.userData.viewLayer = "detalhe";
-      common.add(bush);
-    }
-    villageCommonGroups.set(village.id, common);
-    scene.add(common);
-  }
-  // Condomínios (v0.30.0): unidades ao redor do pátio comum, com a mesma
-  // revelação por lote; o pátio pavimentado, o muro e a portaria de entrada
-  // só aparecem quando todas as unidades ficam prontas (applyBuiltHouses).
-  for (const condominium of cityLayout.condominiums) {
-    for (const unit of condominium.units) {
-      const group = createHouse(unit, 0, CONDOMINIUM_UNIT_SIZE);
-      group.visible = false;
-      futureHouseGroups.set(unit.id, group);
-      scene.add(group);
-      const patch = box(2.8, 0.06, 2.6, 0xcbbf9f, unit.x, 0.03, unit.z);
-      patch.castShadow = false;
-      patch.userData.viewLayer = "detalhe";
-      futureLotPatches.set(unit.id, patch);
-      scene.add(patch);
-      const site = createConstructionSite(unit, 0, CONDOMINIUM_UNIT_SIZE);
-      futureConstructionSites.set(unit.id, site);
-      scene.add(site.group);
-    }
-    const common = new THREE.Group();
-    common.position.set(condominium.x, 0, condominium.z);
-    common.visible = false;
-    const courtyard = box(5.6, 0.05, 4.8, 0xd7c7a5, 0, 0.03, 0.2);
-    courtyard.castShadow = false;
-    courtyard.userData.viewLayer = "detalhe";
-    common.add(courtyard);
-    // Muro baixo ao redor do pátio, com abertura ao sul para a portaria.
-    const wallColor = 0xb0a58e;
-    common.add(box(5.6, 0.7, 0.18, wallColor, 0, 0.35, -2.2));
-    for (const sideX of [-2.8, 2.8]) {
-      common.add(box(0.18, 0.7, 4.6, wallColor, sideX, 0.35, 0.2));
-    }
-    for (const segX of [-1.95, 1.95]) {
-      common.add(box(1.7, 0.7, 0.18, wallColor, segX, 0.35, 2.6));
-    }
-    // Portaria na entrada sul: guarita com janela acesa à noite e placa.
-    const gatehouse = box(1.5, 1.15, 1.1, 0xe8dcc3, 0, 0.58, 3.4);
-    gatehouse.userData.viewLayer = "detalhe";
-    common.add(gatehouse);
-    const gateRoof = box(1.7, 0.12, 1.3, 0x6d4c41, 0, 1.22, 3.4);
-    gateRoof.userData.viewLayer = "detalhe";
-    common.add(gateRoof);
-    const gateWindow = box(0.7, 0.5, 0.06, 0xffd98a, 0, 0.65, 3.4 - 0.58);
-    gateWindow.userData.viewLayer = "detalhe";
-    common.add(gateWindow);
-    const condoLabel = createLabel(condominium.name, 0.7);
-    condoLabel.position.set(0, 2.0, 3.4);
-    common.add(condoLabel);
-    for (const bushX of [-2.3, 2.3]) {
-      const bush = createBush(0.26);
-      bush.position.set(bushX, 0.24, 2.4);
-      bush.userData.viewLayer = "detalhe";
-      common.add(bush);
-    }
-    condominiumCommonGroups.set(condominium.id, common);
-    scene.add(common);
-  }
-
+  cityLayout.houses.forEach((house, index) => scene.add(createHouse(house, index, {
+    width: HOUSE_FOOTPRINT.w, depth: HOUSE_FOOTPRINT.d, height: 3.2,
+  })));
 
   if (procedural) {
     // Camada "recursos" (RF-32): lotes vazios e pontos de recurso somem juntos.
@@ -1723,6 +1607,47 @@ export function createCity(procedural?: ProceduralWorld, seed?: number) {
     houseAlertMarkers.set(lot.id, alertMarker);
     scene.add(alertMarker.group);
   }
+  // Fase B (v1.0.0): portas, filas e terreno baldio desenhados a partir dos
+  // dados (shared/layout.ts) — o que o servidor usa para andar é o que o
+  // cliente mostra. Ponto de ônibus já existia (RF-31, v0.18.0); segue sem
+  // ônibus, como manda o plano §13.
+  for (const door of allDoors()) {
+    // Tapete da porta: marca no chão onde se entra e se sai de cada edifício.
+    const mat = box(1.4, 0.06, 1, 0x8d6e63, door.x, 0.1, door.z);
+    mat.castShadow = false;
+    mat.userData.viewLayer = "detalhe";
+    scene.add(mat);
+  }
+  for (const [buildingId, label] of [["mercado", "Fila do mercado"], ["padaria", "Fila da padaria"], ["escola", "Fila da escola"]] as const) {
+    // Vagas da fila: discos âmbar no chão da calçada, um por posição marcada.
+    for (const slot of queueSlotsFor(buildingId)) {
+      const disc = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.32, 0.32, 0.04, 16),
+        new THREE.MeshStandardMaterial({ color: 0xf9a825, transparent: true, opacity: 0.85, roughness: 0.7 }),
+      );
+      disc.position.set(slot.x, 0.11, slot.z);
+      disc.userData.viewLayer = "detalhe";
+      scene.add(disc);
+    }
+    const first = queueSlotsFor(buildingId)[0];
+    const queueLabel = createLabel(label, 0.55);
+    queueLabel.position.set(first.x, 1.1, first.z);
+    queueLabel.userData.viewLayer = "detalhe";
+    scene.add(queueLabel);
+  }
+  // Lotes vazios como terreno baldio (Fase B): grama seca e mato esparso no
+  // lugar do buraco — reserva visível para o crescimento (Fase D).
+  for (const lot of emptyLots()) {
+    const dry = box(lot.w, 0.05, lot.d, 0xb8a06a, lot.x, 0.03, lot.z);
+    dry.castShadow = false;
+    scene.add(dry);
+    for (const [dx, dz] of [[-0.3, -0.25], [0.25, 0.2], [0.05, -0.05]] as const) {
+      const weed = createBush(0.3, 0x9a8c5a);
+      weed.position.set(lot.x + dx * lot.w, 0.28, lot.z + dz * lot.d);
+      weed.userData.viewLayer = "detalhe";
+      scene.add(weed);
+    }
+  }
   return scene;
 }
 
@@ -1748,12 +1673,11 @@ function createMapLayerOverlays(scene: THREE.Scene, grid: TerrainGrid | undefine
     scene.add(plate);
   });
   const transport = transportLayer();
-  const roadH = flat(transport.horizontalRoad.width, transport.horizontalRoad.depth, 0x607d8b, 0.35, transport.horizontalRoad.x, 0.105, transport.horizontalRoad.z);
-  roadH.userData.viewLayer = "transporte";
-  scene.add(roadH);
-  const roadV = flat(transport.verticalRoad.width, transport.verticalRoad.depth, 0x607d8b, 0.35, transport.verticalRoad.x, 0.105, transport.verticalRoad.z);
-  roadV.userData.viewLayer = "transporte";
-  scene.add(roadV);
+  for (const road of transport.roads) {
+    const plate = flat(road.width, road.depth, 0x607d8b, 0.35, road.x, 0.105, road.z);
+    plate.userData.viewLayer = "transporte";
+    scene.add(plate);
+  }
   for (const stop of transport.busStops) {
     const disc = new THREE.Mesh(
       new THREE.CylinderGeometry(0.55, 0.55, 0.03, 16),
@@ -1764,7 +1688,9 @@ function createMapLayerOverlays(scene: THREE.Scene, grid: TerrainGrid | undefine
     scene.add(disc);
   }
   if (grid) {
-    for (const tile of landPriceTiles((x, z) => terrainAt(grid, x, z).buildCostMultiplier)) {
+    // O terreno é amostrado em unidades macro (1u = 100 m); os lotes da
+    // cidade estão em metros, então a coordenada é convertida.
+    for (const tile of landPriceTiles((x, z) => terrainAt(grid, x / MACRO_METERS_PER_UNIT, z / MACRO_METERS_PER_UNIT).buildCostMultiplier)) {
       const plate = flat(tile.width, tile.depth, LAND_PRICE_COLORS[tile.band], 0.35, tile.x, 0.125, tile.z);
       plate.userData.viewLayer = "preco-terra";
       scene.add(plate);

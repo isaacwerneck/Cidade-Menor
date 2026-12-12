@@ -1,5 +1,8 @@
 import type { Factory, Inventory, ItemId, ProfessionId, WorldState } from "../../../shared/types";
 import { itemNames } from "../../../shared/types";
+import { MATERIAL_ORIGINS, shortageCauseFor } from "../../../shared/economy";
+import { recordMilestone } from "../../../shared/history";
+import type { MaterialItem } from "../../../shared/economy";
 import { wageMultiplierForProfession } from "../../../shared/life";
 
 export interface Recipe {
@@ -8,7 +11,23 @@ export interface Recipe {
   durationTicks: number;
 }
 
+/** Receitas do kit inicial (PLANO-FINAL §3.2): a usina, a fazenda, a mata
+ *  e a pedreira extraem do nada (recurso local); a padaria transforma
+ *  comida+energia em pão; a oficina transforma madeira+energia em gadgets.
+ *  Mercado, escola e posto não produzem item — vendem, ensinam e atendem —
+ *  então a receita é vazia e a máquina fica "aberta" com funcionário.
+ *  As receitas da cadeia industrial antiga (mina→fundição→componentes→
+ *  montadora) ficam definidas, sem fábricas, para a Fase D. */
 export const recipes: Record<string, Recipe> = {
+  usina: { inputs: {}, outputs: { energy: 2 }, durationTicks: 208 },
+  fazenda: { inputs: {}, outputs: { comida: 3 }, durationTicks: 272 },
+  mata: { inputs: {}, outputs: { madeira: 2 }, durationTicks: 272 },
+  pedreira: { inputs: {}, outputs: { pedra: 2 }, durationTicks: 272 },
+  padaria: { inputs: { comida: 1, energy: 1 }, outputs: { pao: 3 }, durationTicks: 240 },
+  oficina: { inputs: { madeira: 1, energy: 1 }, outputs: { gadgets: 2 }, durationTicks: 272 },
+  mercado: { inputs: {}, outputs: {}, durationTicks: 240 },
+  escola: { inputs: {}, outputs: {}, durationTicks: 240 },
+  posto: { inputs: {}, outputs: {}, durationTicks: 240 },
   mina: { inputs: {}, outputs: { ore: 2, coal: 1 }, durationTicks: 272 },
   energia: { inputs: { coal: 1 }, outputs: { energy: 3 }, durationTicks: 208 },
   fundicao: { inputs: { ore: 2, energy: 1 }, outputs: { metal: 3 }, durationTicks: 304 },
@@ -18,21 +37,65 @@ export const recipes: Record<string, Recipe> = {
 };
 
 const inventory = (partial: Partial<Inventory>): Inventory => ({
-  ore: 0, coal: 0, energy: 0, metal: 0, components: 0, vehicles: 0, gadgets: 0, ...partial,
+  ore: 0, coal: 0, energy: 0, metal: 0, components: 0, vehicles: 0, gadgets: 0,
+  madeira: 0, pedra: 0, comida: 0, pao: 0, ...partial,
 });
 
 /** Exigência mínima de profissão por fábrica (v0.10.0): quem está abaixo é desqualificado do posto. */
 export const factoryRequirements: Record<string, ProfessionId> = {
+  usina: "operador",
+  escola: "tecnico",
+  posto: "tecnico",
+  padaria: "ajudante",
+  mercado: "ajudante",
+  oficina: "ajudante",
+  fazenda: "ajudante",
+  mata: "ajudante",
+  pedreira: "ajudante",
   mina: "ajudante",
   energia: "operador",
   fundicao: "operador",
   componentes: "tecnico",
   montadora: "tecnico",
   "sua-fabrica": "ajudante",
+  hospital: "tecnico",
+  prefeitura: "tecnico",
+  templo: "ajudante",
+  delegacia: "ajudante",
+  bombeiros: "ajudante",
 };
 
 export const requiredProfessionFor = (factoryId: string): ProfessionId =>
   factoryRequirements[factoryId] ?? "ajudante";
+
+/**
+ * Habilidade exigida para trabalhar na fábrica (Fase D, §3.1 — profissão
+ * exige habilidade + escolaridade): escola só contrata quem sabe ensinar,
+ * posto e hospital só quem sabe cuidar de saúde. Sem a habilidade, a vaga
+ * fica aberta e o HUD mostra o motivo — ninguém ocupa o posto sem saber
+ * fazer o trabalho. As demais fábricas do kit não exigem habilidade
+ * específica (o nível da profissão basta).
+ */
+export const factorySkillRequirements: Record<string, string> = {
+  escola: "ensino",
+  posto: "saude",
+  hospital: "saude",
+};
+
+export const requiredSkillFor = (factoryId: string): string | undefined =>
+  factorySkillRequirements[factoryId];
+
+/** Cria uma fábrica de serviço da Fase D (hospital, prefeitura, templo,
+ *  delegacia, bombeiros): nasce sem caixa e sem estoque, com as máquinas
+ *  do serviço — o mercado de trabalho preenche os postos conforme a
+ *  qualificação (e a habilidade, quando exigida). */
+export function createServiceFactory(
+  id: string,
+  name: string,
+  machineNames: string[],
+): Factory {
+  return makeFactory(id, name, 0, {}, machineNames);
+}
 
 const makeFactory = (
   id: string, name: string, money: number, stock: Partial<Inventory>, machineNames: string[],
@@ -54,17 +117,25 @@ const makeFactory = (
   producedTotal: 0,
   revenueTotal: 0,
   expensesTotal: 0,
+  payrollTotal: 0,
   status: "aguardando turno",
 });
 
+/** Kit inicial (PLANO-FINAL §3.3): 9 locais de trabalho, 17 postos (1 por
+ *  máquina) para 17 trabalhadores — nenhum posto vago, nenhuma sobra.
+ *  Caixas pequenos e estoques visíveis: madeira 20, pedra 15, comida 30,
+ *  energia 10, distribuídos entre os locais que os produzem. */
 export function createFactories(): Factory[] {
   return [
-    makeFactory("mina", "Mina", 1800, { ore: 8, coal: 6 }, ["Escavadeira", "Britador"]),
-    makeFactory("fundicao", "Fundição", 2200, { ore: 6, energy: 5, metal: 3 }, ["Forno", "Laminador"]),
-    makeFactory("energia", "Energia", 2000, { coal: 8, energy: 10 }, ["Turbina", "Gerador"]),
-    makeFactory("componentes", "Componentes", 2400, { metal: 5, energy: 6, components: 4 }, ["Prensa", "Montagem fina"]),
-    makeFactory("montadora", "Montadora", 3600, { components: 6, metal: 4, vehicles: 1 }, ["Linha A", "Linha B"]),
-    makeFactory("sua-fabrica", "Oficina de móveis", 1500, { components: 5, energy: 6, gadgets: 2 }, ["Refinador", "Bancada"]),
+    makeFactory("usina", "Usina", 800, { energy: 10 }, ["Turbina", "Gerador", "Painel"]),
+    makeFactory("padaria", "Padaria", 600, { comida: 5, energy: 2 }, ["Forno", "Balcão", "Cozinha"]),
+    makeFactory("mercado", "Mercado", 700, { comida: 10, pao: 5 }, ["Caixa", "Estoque"]),
+    makeFactory("escola", "Escola", 500, {}, ["Sala 1"]),
+    makeFactory("posto", "Posto de Saúde", 500, {}, ["Consultório", "Enfermaria"]),
+    makeFactory("oficina", "Oficina", 500, { madeira: 5, energy: 2 }, ["Bancada", "Serra", "Torno"]),
+    makeFactory("fazenda", "Fazenda", 400, { comida: 30 }, ["Celeiro"]),
+    makeFactory("mata", "Mata", 300, { madeira: 20 }, ["Clareira"]),
+    makeFactory("pedreira", "Pedreira", 300, { pedra: 15 }, ["Britador"]),
   ];
 }
 
@@ -87,9 +158,57 @@ function addOutputs(factory: Factory, recipe: Recipe) {
   return produced;
 }
 
+/** Registra (uma vez) a escassez de um insumo numa fábrica, com causa
+ *  provável (Fase C, plano §6.3): a obra/fábrica para e o HUD diz por quê.
+ *  A recuperação fecha a escassez em `tickEconomy` (market.ts). */
+function registerShortage(world: WorldState, factory: Factory, item: ItemId, log: (message: string) => void) {
+  const economy = world.economy;
+  if (!economy) return;
+  if (economy.shortages.some((entry) => entry.factoryId === factory.id && entry.item === item)) return;
+  const origin = (Object.keys(MATERIAL_ORIGINS) as MaterialItem[]).includes(item as MaterialItem)
+    ? MATERIAL_ORIGINS[item as MaterialItem]
+    : undefined;
+  const producer = origin ? world.factories.find((candidate) => candidate.id === origin.siteId) : undefined;
+  const cause = origin
+    ? shortageCauseFor(item as MaterialItem, producer?.inventory[item] ?? 0, factory.name)
+    : `${factory.name} sem ${itemNames[item]} — nenhum produtor do item na cidade`;
+  economy.shortages.push({ item, factoryId: factory.id, factoryName: factory.name, sinceDay: world.day, cause });
+  // História da cidade (Fase F, §9.4): a primeira escassez é um marco —
+  // a cidade sentiu a primeira falta, com a causa registrada.
+  if (recordMilestone(world.milestones, world.day, "primeira-escassez",
+    `Primeira escassez — ${factory.name} sem ${itemNames[item]} (${cause})`)) {
+    log(`Marco da cidade: a primeira escassez (${factory.name} sem ${itemNames[item]}).`);
+  }
+  economy.economyEvents.unshift({
+    tick: world.tick, day: world.day, kind: "shortage", item, factoryId: factory.id, cause,
+    message: `${factory.name} parada — falta ${itemNames[item]} (${cause}).`,
+  });
+  economy.economyEvents = economy.economyEvents.slice(0, 40);
+  log(`${factory.name} parada — falta ${itemNames[item]} (${cause}).`);
+}
+
 export function tickFactories(world: WorldState, log: (message: string) => void) {
   for (const factory of world.factories) {
     const recipe = recipes[factory.id];
+    if (!recipe) {
+      factory.workersPresent = 0;
+      factory.status = "sem receita";
+      continue;
+    }
+    // Corte de fornecimento (Fase C, cenário de teste): a origem do item
+    // não produz até o dia marcado — a cidade sente e precisa se recuperar.
+    const cut = world.economy?.supplyCut;
+    const cutItem = cut && world.day <= cut.untilDay
+      ? (Object.entries(recipe.outputs).find(([item]) => item === cut.item)?.[0] as ItemId | undefined)
+      : undefined;
+    if (cutItem && cut) {
+      factory.workersPresent = world.residents.filter(
+        (resident) => resident.alive && resident.jobFactoryId === factory.id && resident.state === "working",
+      ).length;
+      factory.machines.forEach((machine) => { machine.status = "waiting-input"; });
+      factory.status = `parada — fornecimento de ${itemNames[cutItem]} cortado até o dia ${cut.untilDay}`;
+      continue;
+    }
     const workers = world.residents.filter(
       (resident) => resident.alive && resident.jobFactoryId === factory.id && resident.state === "working",
     );
@@ -109,14 +228,30 @@ export function tickFactories(world: WorldState, log: (message: string) => void)
     const speedBonus = Math.max(0.8, Math.min(1.8, professionBonus * performanceFactor));
 
     let workingMachines = 0;
+    // Receita sem saídas (mercado, escola, posto): a máquina fica "aberta"
+    // enquanto há funcionário, sem ciclar progresso.
+    const isService = Object.keys(recipe.outputs).length === 0;
     factory.machines.forEach((machine, index) => {
       if (index >= factory.workersPresent) {
         machine.status = "waiting-worker";
         return;
       }
+      if (isService) {
+        machine.status = "working";
+        workingMachines += 1;
+        return;
+      }
       if (machine.progress === 0) {
         if (!hasInputs(factory, recipe)) {
           machine.status = "waiting-input";
+          // Escassez com causa (Fase C): registra o primeiro insumo zerado
+          // — é ele que parou a máquina, e o HUD mostra o motivo.
+          for (const [item, amount] of Object.entries(recipe.inputs)) {
+            if (factory.inventory[item as ItemId] < (amount ?? 0)) {
+              registerShortage(world, factory, item as ItemId, log);
+              break;
+            }
+          }
           return;
         }
         consumeInputs(factory, recipe);
@@ -126,16 +261,25 @@ export function tickFactories(world: WorldState, log: (message: string) => void)
       machine.progress += (machine.level * speedBonus) / recipe.durationTicks;
       if (machine.progress >= 1) {
         machine.progress = 0;
-        const produced = addOutputs(factory, recipe);
-        if (factory.id === "sua-fabrica" && world.tick % 24 === 0) {
-          log(`Sua fábrica produziu ${produced} gadgets.`);
-        }
+        addOutputs(factory, recipe);
       }
     });
 
-    if (workingMachines > 0) factory.status = `produzindo com ${workingMachines} máquina(s)`;
-    else if (factory.workersPresent === 0) factory.status = "sem empregados no turno";
-    else factory.status = "aguardando insumos";
+    if (workingMachines > 0) {
+      factory.status = isService
+        ? `aberto com ${workingMachines} funcionário(s)`
+        : `produzindo com ${workingMachines} máquina(s)`;
+    } else if (factory.workersPresent === 0) factory.status = "sem empregados no turno";
+    else {
+      // Todas as máquinas paradas por insumo: o status diz o que falta
+      // (Fase C — "obra parada — falta madeira", "padaria parada — sem farinha").
+      const missing = Object.entries(recipe.inputs)
+        .filter(([item, amount]) => factory.inventory[item as ItemId] < (amount ?? 0))
+        .map(([item]) => itemNames[item as ItemId]);
+      factory.status = missing.length > 0
+        ? `parada — falta ${missing.join(", ")}`
+        : "aguardando insumos";
+    }
   }
 }
 

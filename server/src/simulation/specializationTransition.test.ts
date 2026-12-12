@@ -18,75 +18,73 @@ import {
   totalTradeDemandFor, weeklyProductionFor,
 } from "../../../shared/secondCity";
 
-// Integração: um ano de comércio só de metal vira a vocação industrial
-// para agrícola — a agrícola paga mais pelo metal (1,15×) e, com a margem
-// de 10%, lidera o ciclo; sem a revisão anual, nada muda antes do dia 765.
+// Integração (Fase A, kit): um ano de comércio só de móveis vira a
+// vocação agrícola para turística — a turística paga mais pelos móveis
+// (peso 1,3 contra 1,1 da agrícola) e, com a margem de 10%, lidera o
+// ciclo; sem a revisão anual, nada muda antes do dia 765.
 const dynamicWorld = createWorld();
 dynamicWorld.secondCity = {
-  id: "segunda-cidade", name: "Porto das Gaivotas", specialization: "industrial",
+  id: "segunda-cidade", name: "Porto das Gaivotas", specialization: "agricola",
   foundedDay: 400, population: 3, founders: ["Alice", "Bob"], houses: 1,
   migrantsIn: 0, migrantsOut: 2, births: 0, mayorName: "Alice", mayorSinceDay: 400,
   treasury: 0, taxCollectedTotal: 0, electionsHeld: 0, productionStock: {}, salesRevenueTotal: 0, tradeDemand: {}, specializationSinceDay: 400, specializationChanges: 0, specializationTransitionCostTotal: 0,
 };
-const dynamicFundicao = dynamicWorld.factories.find((factory) => factory.id === "fundicao")!;
-dynamicFundicao.inventory.components = 0;
+const dynamicOficina = dynamicWorld.factories.find((factory) => factory.id === "oficina")!;
 // A tesouraria começa com R$ 500 para cobrir o custo de transição de
 // R$ 250 do povoado (3 moradores e 1 casa, v0.55.0) — o comércio do ano
 // também engorda a tesouraria com as vendas do povoado.
 dynamicWorld.secondCity!.treasury = 500;
 for (let day = 407; day <= 765; day += 1) {
   dynamicWorld.day = day;
-  dynamicFundicao.inventory.metal = 30;
-  dynamicFundicao.inventory.ore = 0;
-  dynamicFundicao.inventory.coal = 0;
+  dynamicOficina.inventory.gadgets = 30;
   advanceTrade(dynamicWorld, () => {});
 }
-assert.equal(dynamicWorld.secondCity!.specialization, "industrial", "sem revisão anual, a vocação não muda sozinha");
-assert.ok(totalTradeDemandFor(dynamicWorld.secondCity!.tradeDemand) > 24, "um ano de metal acumula demanda");
-assert.ok((dynamicWorld.secondCity!.tradeDemand.agricola ?? 0) > (dynamicWorld.secondCity!.tradeDemand.industrial ?? 0),
-  "metal puxa mais a agrícola que a industrial");
+assert.equal(dynamicWorld.secondCity!.specialization, "agricola", "sem revisão anual, a vocação não muda sozinha");
+assert.ok(totalTradeDemandFor(dynamicWorld.secondCity!.tradeDemand) > 24, "um ano de móveis acumula demanda");
+assert.ok((dynamicWorld.secondCity!.tradeDemand.turistica ?? 0) > (dynamicWorld.secondCity!.tradeDemand.agricola ?? 0),
+  "móveis puxam mais a turística que a agrícola");
 const dynamicTreasuryBefore = dynamicWorld.secondCity!.treasury;
 const dynamicLog: string[] = [];
 advanceSecondCitySpecialization(dynamicWorld, (message) => dynamicLog.push(message));
 // Obra de transição (v0.54.0, duração escalando com o povoado na v0.56.0):
 // a aprovação no dia 765 abre a obra de 25 dias do povoado pequeno
 // (3 moradores e 1 casa: 24 + 0 + 1) — a vocação antiga continua valendo
-// durante a reforma (produção, prédio e migrante seguem a industrial) e
+// durante a reforma (produção, prédio e migrante seguem a agrícola) e
 // a nova só vale na entrega.
-assert.equal(dynamicWorld.secondCity!.specialization, "industrial", "durante a obra a vocação antiga continua valendo");
+assert.equal(dynamicWorld.secondCity!.specialization, "agricola", "durante a obra a vocação antiga continua valendo");
 assert.deepEqual(dynamicWorld.secondCity!.specializationTransition,
-  { from: "industrial", to: "agricola", startedDay: 765, durationDays: specializationTransitionDurationFor(3, 1) },
+  { from: "agricola", to: "turistica", startedDay: 765, durationDays: specializationTransitionDurationFor(3, 1) },
   "a aprovação abre a transição de 25 dias do povoado pequeno");
 assert.equal(dynamicWorld.secondCity!.specializationChanges, 0, "a mudança só conta na entrega");
 assert.equal(dynamicWorld.secondCity!.treasury, dynamicTreasuryBefore - specializationTransitionCostFor(3, 1),
   "a transição de vocação sai da tesouraria do povoado");
 assert.equal(dynamicWorld.secondCity!.specializationTransitionCostTotal, specializationTransitionCostFor(3, 1));
 assert.equal(dynamicWorld.secondCity!.lastSpecializationVote?.day, 765);
-assert.equal(dynamicWorld.secondCity!.lastSpecializationVote?.winner, "agricola", "o conselho votou na agrícola");
+assert.equal(dynamicWorld.secondCity!.lastSpecializationVote?.winner, "turistica", "o conselho votou na turística");
 assert.equal(dynamicWorld.secondCity!.lastSpecializationVote?.costPaid, specializationTransitionCostFor(3, 1));
 assert.deepEqual(dynamicWorld.secondCity!.tradeDemand, {}, "ciclo de demanda zera na revisão");
 assert.ok(dynamicLog.some((message) => message.includes("começou a transição de vocação")));
 assert.ok(dynamicLog.some((message) => message.includes("conselho")), "a mudança passa pelo conselho");
 assert.ok(dynamicLog.some((message) => message.includes("R$ 250")), "o evento registra o custo da transição");
-assert.deepEqual(weeklyProductionFor(dynamicWorld.secondCity!.specialization, 3), { ore: 14, coal: 12, metal: 8 },
+assert.deepEqual(weeklyProductionFor(dynamicWorld.secondCity!.specialization, 3), { ore: 10, coal: 8 },
   "durante a obra a produção segue a vocação antiga");
 // A obra não entrega antes do dia 790 e não há revisão nova durante ela.
 for (let day = 766; day <= 789; day += 1) {
   dynamicWorld.day = day;
   advanceSecondCitySpecialization(dynamicWorld, (message) => dynamicLog.push(message));
 }
-assert.equal(dynamicWorld.secondCity!.specialization, "industrial", "um dia antes da entrega a vocação ainda é a antiga");
-assert.equal(dynamicWorld.secondCity!.specializationTransition?.to, "agricola");
+assert.equal(dynamicWorld.secondCity!.specialization, "agricola", "um dia antes da entrega a vocação ainda é a antiga");
+assert.equal(dynamicWorld.secondCity!.specializationTransition?.to, "turistica");
 assert.equal(specializationTransitionProgressFor(765, 789, specializationTransitionDurationFor(3, 1)), 96,
   "24 de 25 dias de obra: 96%");
 dynamicWorld.day = 790;
 advanceSecondCitySpecialization(dynamicWorld, (message) => dynamicLog.push(message));
-assert.equal(dynamicWorld.secondCity!.specialization, "agricola", "ano de metal vira a vocação para agrícola");
+assert.equal(dynamicWorld.secondCity!.specialization, "turistica", "ano de móveis vira a vocação para turística");
 assert.equal(dynamicWorld.secondCity!.specializationSinceDay, 790, "a vocação nova vale desde o dia da entrega");
 assert.equal(dynamicWorld.secondCity!.specializationChanges, 1);
 assert.equal(dynamicWorld.secondCity!.specializationTransition, undefined, "a transição some na entrega");
 assert.ok(dynamicLog.some((message) => message.includes("concluiu a transição de vocação")));
-assert.deepEqual(weeklyProductionFor(dynamicWorld.secondCity!.specialization, 3), { ore: 10, coal: 8 },
+assert.deepEqual(weeklyProductionFor(dynamicWorld.secondCity!.specialization, 3), { ore: 4, coal: 4 },
   "produção semanal passa a seguir a vocação nova");
 // Duração da obra de transição (v0.56.0): base 24 dias + 1 dia a cada 5
 // moradores + 1 dia por casa, com teto de 60 dias — o povoado pequeno
@@ -119,35 +117,12 @@ assert.equal(specializationTransitionCompleteToday(765, 794, 30), false, "um dia
 assert.equal(specializationTransitionCompleteToday(765, 795, 30), true, "entrega no dia startedDay + 30");
 assert.equal(specializationTransitionCompleteToday(765, 800, 30), true, "depois do prazo também conta como pronta");
 assert.equal(specializationTransitionCompleteToday(765, 795, 0), false, "duração inválida nunca entrega");
-// Migração v40→v41: a segunda cidade ganha a transição de vocação em
-// andamento (ausente no save antigo); transição guardada é preservada e
-// registro inválido é descartado sem rejeitar a cidade.
+// Migração v40 (Fase A): save antigo não migra — migrateWorld retorna null.
+// (A normalização de transição não existe mais: o migrateWorld v1 só espalha
+// o save e corrige campos de topo.)
 const baseV40 = JSON.parse(JSON.stringify(createWorld())) as Record<string, unknown>;
 baseV40.version = 40;
-baseV40.secondCity = {
-  id: "segunda-cidade", name: "Porto das Gaivotas", specialization: "turistica",
-  foundedDay: 400, population: 3, founders: ["Alice", "Bruno"], houses: 1, migrantsIn: 1, migrantsOut: 4,
-};
-const legacyV40 = baseV40;
-const migratedV41 = migrateWorld(legacyV40);
-assert.ok(migratedV41, "save v40 migra para v41");
-assert.equal(migratedV41.version, 44);
-assert.equal(migratedV41.secondCity?.specializationTransition, undefined, "save antigo começa sem transição em andamento");
-const withTransition = JSON.parse(JSON.stringify(migratedV41)) as Record<string, unknown>;
-(withTransition.secondCity as Record<string, unknown>).specializationTransition = {
-  from: "industrial", to: "agricola", startedDay: 765, durationDays: 30,
-};
-const migratedWithTransition = migrateWorld(withTransition);
-assert.deepEqual(migratedWithTransition?.secondCity?.specializationTransition,
-  { from: "industrial", to: "agricola", startedDay: 765, durationDays: 30 },
-  "transição de vocação guardada é preservada");
-const withBadTransition = JSON.parse(JSON.stringify(migratedV41)) as Record<string, unknown>;
-(withBadTransition.secondCity as Record<string, unknown>).specializationTransition = {
-  from: "industrial", to: "industrial", startedDay: 0, durationDays: 0,
-};
-const migratedWithBadTransition = migrateWorld(withBadTransition);
-assert.equal(migratedWithBadTransition?.secondCity?.specializationTransition, undefined,
-  "transição inválida (mesma vocação, dia e duração zerados) é descartada sem rejeitar a cidade");
+assert.equal(migrateWorld(baseV40), null, "save v40 não migra");
 // Integração: durante a transição não há revisão nova — mesmo com demanda
 // alta no ciclo, o conselho não vota de novo até a entrega. A transição
 // guardada tem duração de 30 dias (aprovada antes da v0.56.0) e entrega

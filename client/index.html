@@ -44,8 +44,26 @@
           <label><input type="checkbox" id="layer-landprice" /> Preço da terra</label>
           <label><input type="checkbox" id="layer-works" /> Obras</label>
           <label><input type="checkbox" id="layer-alerts" /> Alertas</label>
+          <label><input type="checkbox" id="layer-shortage" /> Escassez</label>
+          <label><input type="checkbox" id="layer-housing-demand" /> Demanda de moradia</label>
           <button id="photo" type="button">Modo foto (F)</button>
           <button id="follow-stop" type="button" hidden>Parar de seguir</button>
+        </div>
+        <div class="view-controls" id="search-controls">
+          <label>Buscar pessoa
+            <input type="search" id="search" placeholder="nome…" autocomplete="off" />
+          </label>
+          <label>Mostrar
+            <select id="filter">
+              <option value="todos">Todos</option>
+              <option value="atencao">Precisando de atenção</option>
+              <option value="desempregados">Desempregados</option>
+              <option value="trabalhando">Trabalhando</option>
+              <option value="dormindo">Dormindo</option>
+              <option value="estudando">Estudando</option>
+              <option value="carregando">Carregando material</option>
+            </select>
+          </label>
         </div>
       </section>
       <aside id="details" class="panel"></aside>

@@ -18,6 +18,10 @@ export const TRADE_BASE_PRICES: Record<ItemId, number> = {
   components: 72,
   vehicles: 420,
   gadgets: 115,
+  madeira: 8,
+  pedra: 10,
+  comida: 6,
+  pao: 9,
 };
 
 /**

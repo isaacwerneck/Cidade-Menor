@@ -17,8 +17,9 @@ import {
   SECOND_CITY_OCCUPANCY_THRESHOLD, SECOND_CITY_PRESSURE_DAYS,
 } from "../../../shared/secondCity";
 
-// Mundo sob pressão de fundação: 3 casas construídas (15 vagas) e 18
-// moradores vivos de 25 anos — ocupação 120%, acima do limiar de 85%.
+// Mundo sob pressão de fundação: 3 casas construídas (15 vagas) e 26
+// moradores vivos de 25 anos (20 do kit + 6 clones) — ocupação 173%,
+// acima do limiar de 85%.
 function makePressuredWorld(day: number) {
   const world = createWorld();
   world.day = day;
@@ -84,26 +85,17 @@ assert.equal(noFoundersWorld.secondCityPressureDays, SECOND_CITY_PRESSURE_DAYS, 
 const lowOccupancyWorld = makePressuredWorld(SECOND_CITY_MIN_DAY);
 lowOccupancyWorld.houses = createWorld().houses;
 assert.equal(lowOccupancyWorld.residents.filter((resident) => resident.alive).length,
-  SECOND_CITY_MIN_POPULATION, "18 moradores com 6 casas");
+  26, "26 moradores com 7 casas");
 advanceSecondCity(lowOccupancyWorld, () => {});
-assert.equal(lowOccupancyWorld.secondCityPressureDays, 0, "60% de ocupação não conta pressão");
+assert.equal(lowOccupancyWorld.secondCityPressureDays, 0, "74% de ocupação não conta pressão");
 assert.equal(lowOccupancyWorld.secondCity, undefined, "60% de ocupação não funda");
 
-// Migração v43 → v44: save antigo ganha o contador de pressão zerado;
-// contador guardado é preservado e valor inválido é descartado.
+// Migração v43 (Fase A): save antigo não migra — migrateWorld retorna null.
 const legacyV43 = JSON.parse(JSON.stringify(createWorld())) as Record<string, unknown>;
 legacyV43.version = 43;
-delete legacyV43.secondCityPressureDays;
-const migratedV44 = migrateWorld(legacyV43);
-assert.ok(migratedV44, "save v43 migra para v44");
-assert.equal(migratedV44.version, 44);
-assert.equal(migratedV44.secondCityPressureDays, 0, "save antigo começa sem pressão acumulada");
-const withPressure = JSON.parse(JSON.stringify(migratedV44)) as Record<string, unknown>;
-withPressure.secondCityPressureDays = 12;
-assert.equal(migrateWorld(withPressure)?.secondCityPressureDays, 12, "contador guardado é preservado");
-const badPressure = JSON.parse(JSON.stringify(migratedV44)) as Record<string, unknown>;
-badPressure.secondCityPressureDays = -5;
-assert.equal(migrateWorld(badPressure)?.secondCityPressureDays, 0, "contador inválido é descartado");
+assert.equal(migrateWorld(legacyV43), null, "save v43 não migra");
+// Mundo novo já nasce sem pressão acumulada.
+assert.equal(createWorld().secondCityPressureDays, 0, "mundo novo começa sem pressão acumulada");
 
 assert.equal(SECOND_CITY_OCCUPANCY_THRESHOLD, 0.85, "limiar de ocupação é 85%");
 

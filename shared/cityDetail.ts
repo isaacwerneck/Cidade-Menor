@@ -1,5 +1,5 @@
-import { buildingFootprints, cityLayout } from "./layout";
-import { generateTerrain, terrainAt } from "./terrain";
+import { buildingFootprints, cityLayout, doorForLot, factoryDoor, lotById, streets, STREET_HALF_CORRIDOR_M, STREET_WIDTH_M } from "./layout";
+import { generateTerrain, MACRO_METERS_PER_UNIT, terrainAt } from "./terrain";
 
 /** Detalhe visual determinístico da cidade (RF-31, v0.14.0).
  *  Tudo é derivado do id/posição — mesma casa, mesma decoração em qualquer
@@ -101,6 +101,120 @@ export interface FactoryGatehouse {
   windowLit: boolean;
 }
 
+// --- Kit modular de casa e prédio (Fase E, §8.3) ---
+
+/** Tipos de telhado do kit modular: duas águas, quatro águas, plano e mansarda. */
+export type RoofKind = "duas-aguas" | "quatro-aguas" | "plano" | "mansarda";
+export const ROOF_KINDS: RoofKind[] = ["duas-aguas", "quatro-aguas", "plano", "mansarda"];
+/** Estilos de varanda do kit. */
+export type PorchKind = "nenhuma" | "aberta" | "coberta" | "com-pilares";
+/** Estilos de cerca do kit. */
+export type FenceKind = "nenhuma" | "madeira" | "branca" | "viva";
+/** Estilos de quintal/jardim do kit. */
+export type YardKind = "grama" | "flores" | "horta" | "pedras";
+
+export interface HouseKitDetail {
+  /** Telhado do kit (3–4 tipos). */
+  roofKind: RoofKind;
+  /** Varanda do kit. */
+  porchKind: PorchKind;
+  /** Cerca do quintal. */
+  fenceKind: FenceKind;
+  /** Quintal/jardim. */
+  yardKind: YardKind;
+  /** Nome da paleta (cor identifica uso com forma junto, nunca só cor). */
+  palette: string;
+}
+
+/** Kit modular de uma casa (Fase E, §8.3.1): paredes, telhado, varanda,
+ *  porta, janelas, chaminé, quintal, cerca e jardim como peças combináveis
+ *  por paleta — duas casas do mesmo tamanho não parecem clones. */
+export function houseKitDetailForId(id: string): HouseKitDetail {
+  const h = hashId(id);
+  const palettes = ["terracota", "azul", "verde", "ocre", "rosa", "creme"] as const;
+  return {
+    roofKind: ROOF_KINDS[(h >>> 4) % ROOF_KINDS.length],
+    porchKind: (["nenhuma", "aberta", "coberta", "com-pilares"] as const)[(h >>> 6) % 4],
+    fenceKind: (["nenhuma", "madeira", "branca", "viva"] as const)[(h >>> 8) % 4],
+    yardKind: (["grama", "flores", "horta", "pedras"] as const)[(h >>> 10) % 4],
+    palette: palettes[(h >>> 12) % palettes.length],
+  };
+}
+
+export interface BuildingDetail {
+  /** Andares legíveis (1 no kit; 2–4 quando houver prédio). */
+  floors: number;
+  /** Sacadas por andar (determinístico). */
+  balconies: number;
+  /** Janelas acesas à noite, uma por unidade. */
+  litUnits: readonly boolean[];
+  /** Placa com o nome do edifício na fachada. */
+  namePlate: string;
+  /** Caixa d'água no telhado. */
+  hasWaterTank: boolean;
+  /** Antena no telhado. */
+  hasAntenna: boolean;
+}
+
+/** Identidade de um prédio (Fase E, §8.3.2): andares legíveis, sacadas,
+ *  janelas acesas à noite por unidade, portaria, placa com nome, caixa
+ *  d'água e antena. No kit, os edifícios têm 1 andar; os andares e
+ *  sacadas valem para os prédios que a Fase D construir. */
+export function buildingDetailForId(id: string, name: string): BuildingDetail {
+  const h = hashId(id);
+  const floors = 1 + ((h >>> 2) % 2); // 1–2 no kit (usina é mais alta)
+  const units = floors * 2;
+  return {
+    floors,
+    balconies: (h >>> 5) % 3,
+    litUnits: Array.from({ length: units }, (_, i) => ((h >>> (7 + i)) % 2) === 0),
+    namePlate: name,
+    hasWaterTank: ((h >>> 9) % 3) !== 0,
+    hasAntenna: ((h >>> 11) % 2) === 0,
+  };
+}
+
+/** Espécies de árvore da rua (Fase E, §8.3.3): ipê, jacarandá, palmeira,
+ *  pinheiro e redonda — cada uma com copa e cor próprias. */
+export type TreeSpecies = "ipe" | "jacaranda" | "palmeira" | "pinheiro" | "redonda";
+export const TREE_SPECIES: TreeSpecies[] = ["ipe", "jacaranda", "palmeira", "pinheiro", "redonda"];
+export const TREE_CANOPY_COLORS: Record<TreeSpecies, number> = {
+  ipe: 0xf9d423,
+  jacaranda: 0x8e44ad,
+  palmeira: 0x43a047,
+  pinheiro: 0x2e7d32,
+  redonda: 0x388e3c,
+};
+
+/** Espécie determinística por posição: a rua tem variedade, não fileira igual. */
+export function treeSpeciesForSpot(x: number, z: number): TreeSpecies {
+  const h = hashId(`${Math.round(x)}:${Math.round(z)}`);
+  return TREE_SPECIES[h % TREE_SPECIES.length];
+}
+
+/** Hidrantes (Fase E, §8.3.3): um por quarteirão central, fora de
+ *  footprints e de postes, na calçada. */
+export function hydrantPositions(): StreetLampPosition[] {
+  const spots: StreetLampPosition[] = [
+    { x: -26, z: -15.5 },
+    { x: 26, z: 15.5 },
+    { x: -97, z: 25.5 },
+    { x: 97, z: -25.5 },
+  ];
+  return spots.filter((spot) => !isInsideFootprint(spot.x, spot.z, 0.5));
+}
+
+/** Faixas de pedestre (Fase E, §8.3.3): cruzamentos da grade onde a faixa
+ *  atravessa a pista — o cliente desenha listras brancas no chão. */
+export function crosswalkPositions(): Array<{ x: number; z: number; axis: "x" | "z" }> {
+  return [
+    { x: -26, z: -21, axis: "x" },
+    { x: 26, z: 21, axis: "x" },
+    { x: -26, z: 21, axis: "z" },
+    { x: 26, z: -21, axis: "z" },
+  ];
+}
+
 /** Portaria de fábrica (RF-31, v0.32.0): guarita determinística por fábrica,
  *  ao lado da porta, fora do footprint — o cliente desenha guarita, janela
  *  (acesa à noite quando windowLit) e cancela quando hasBarrier. */
@@ -113,12 +227,27 @@ export function factoryGatehouseForId(id: string): FactoryGatehouse {
   };
 }
 
-/** Posição mundial da portaria de uma fábrica: ao lado da porta (2,9u) e
- *  3,28u para fora na direção da rua — fora do footprint da fábrica. */
+/** Posição mundial da portaria de uma fábrica: ao lado da porta (2,9 m
+ *  ao longo da rua) e 1 m para dentro do lote — na borda do lote, fora do
+ *  footprint do edifício. */
 export function factoryGatehousePosition(factory: { id: string; x: number; z: number }): { x: number; z: number } {
   const { side } = factoryGatehouseForId(factory.id);
-  const doorSign = factory.z < 0 ? 1 : -1;
-  return { x: factory.x + side * 2.9, z: factory.z + doorSign * 3.28 };
+  const lot = lotById(factory.id);
+  if (!lot) {
+    // Sítio de recurso: a guarita fica ao lado da porta do sítio, sem recuar
+    // para dentro dele — o sítio inteiro é obstáculo, sem recuo de edifício.
+    const door = factoryDoor(factory);
+    return { x: door.x + side * 2.9, z: door.z };
+  }
+  const door = doorForLot(lot);
+  const alongStreet = lot.facing === "N" || lot.facing === "S"
+    ? { x: side * 2.9, z: 0 }
+    : { x: 0, z: side * 2.9 };
+  const towardBuilding = lot.facing === "S" ? { x: 0, z: -1 }
+    : lot.facing === "N" ? { x: 0, z: 1 }
+    : lot.facing === "E" ? { x: -1, z: 0 }
+    : { x: 1, z: 0 };
+  return { x: door.x + alongStreet.x + towardBuilding.x, z: door.z + alongStreet.z + towardBuilding.z };
 }
 
 export type VegetationScatterKind = "palm" | "round" | "pine" | "bush";
@@ -134,12 +263,16 @@ export interface VegetationItem {
 /** Quantidade de pés de vegetação espalhados no entorno da cidade (RF-31,
  *  v0.32.0). O cliente pode desenhar menos conforme a qualidade (RF-32). */
 export const VEGETATION_SCATTER_COUNT = 140;
+/** Espaçamento mínimo entre pés de vegetação, em metros. */
+export const VEGETATION_MIN_SPACING_M = 14;
 
 /** Vegetação do entorno por seed (RF-31, v0.32.0): relevo/vegetação conforme
  *  altitude e umidade — palmeira na praia, pinheiro na colina/montanha,
  *  redonda no vale e na planície úmida (floresta), arbusto na planície seca.
- *  Anel ao redor da laje da cidade (|x|≤28, |z|≤21 fora), sem cair em
- *  footprint, mar, rio ou lago, com espaçamento mínimo de 1,4u entre pés.
+ *  Anel ao redor da laje da cidade (400×300 m) até ~3 km, sem cair em
+ *  footprint, mar, rio ou lago, com espaçamento mínimo entre pés. As
+ *  coordenadas são metros da cidade; o terreno macro é amostrado em
+ *  unidades de 100 m (MACRO_METERS_PER_UNIT).
  *  Determinístico: mesma seed, mesmas posições e tipos, na mesma ordem. */
 export function vegetationScatterForSeed(seed: number, count = VEGETATION_SCATTER_COUNT): VegetationItem[] {
   const grid = generateTerrain(seed);
@@ -152,13 +285,13 @@ export function vegetationScatterForSeed(seed: number, count = VEGETATION_SCATTE
   let guard = 0;
   while (items.length < count && guard < count * 40) {
     guard += 1;
-    const x = Math.round((rng() * 116 - 58) * 10) / 10;
-    const z = Math.round((rng() * 96 - 48) * 10) / 10;
-    if (Math.abs(x) <= 28 && Math.abs(z) <= 21) continue; // laje da cidade
+    const x = Math.round((rng() * 6000 - 3000) * 10) / 10;
+    const z = Math.round((rng() * 6000 - 3000) * 10) / 10;
+    if (Math.abs(x) <= cityLayout.width / 2 + 5 && Math.abs(z) <= cityLayout.depth / 2 + 5) continue; // laje da cidade
     if (isInsideFootprint(x, z, 1)) continue;
-    const sample = terrainAt(grid, x, z);
+    const sample = terrainAt(grid, x / MACRO_METERS_PER_UNIT, z / MACRO_METERS_PER_UNIT);
     if (sample.kind === "mar" || sample.waterBody !== "nenhuma") continue;
-    if (items.some((item) => Math.hypot(item.x - x, item.z - z) < 1.4)) continue;
+    if (items.some((item) => Math.hypot(item.x - x, item.z - z) < VEGETATION_MIN_SPACING_M)) continue;
     const kind: VegetationScatterKind =
       sample.kind === "praia"
         ? "palm"
@@ -179,30 +312,30 @@ export interface StreetLampPosition {
   z: number;
 }
 
-/** Postes nas calçadas das duas ruas (z≈0 e x≈0), fora de prédios e da fonte.
- *  Fileiras alternadas para não virar grade perfeita demais. */
+/** Postes nas calçadas de todas as ruas da grade, fora de prédios e da
+ *  fonte. Fileiras alternadas para não virar grade perfeita demais; a
+ *  praça tem postes próprios (não entra aqui). */
 export function streetLampPositions(): StreetLampPosition[] {
   const positions: StreetLampPosition[] = [];
-  const halfWidth = cityLayout.width / 2;
-  const halfDepth = cityLayout.depth / 2;
-  for (let x = -halfWidth + 4; x <= halfWidth - 4; x += 8) {
-    positions.push({ x, z: -1.7 });
-    positions.push({ x: x + 4, z: 1.7 });
-  }
-  for (let z = -halfDepth + 4; z <= halfDepth - 4; z += 8) {
-    if (Math.abs(z - cityLayout.plaza.z) < 3.2) continue; // praça tem postes próprios
-    positions.push({ x: -1.7, z });
-    positions.push({ x: 1.7, z: z + 4 });
+  const offset = STREET_WIDTH_M / 2 + 1; // meio da calçada
+  for (const street of streets) {
+    let step = 0;
+    for (let at = street.from + 12; at <= street.to - 12; at += 24, step += 1) {
+      const side = step % 2 === 0 ? offset : -offset;
+      if (street.axis === "x") positions.push({ x: at, z: street.at + side });
+      else positions.push({ x: street.at + side, z: at });
+    }
   }
   return positions.filter((lamp) => !isInsideFootprint(lamp.x, lamp.z, 0.6));
 }
 
-/** Bancos ao redor da fonte da praça, olhando para o centro. */
+/** Bancos ao redor da fonte da praça (fonte de 6×6 m no centro da praça
+ *  de 40×30 m), olhando para o centro. */
 export function plazaBenchPositions(): { x: number; z: number; angle: number }[] {
   const { x: cx, z: cz } = cityLayout.plaza;
   return [0.6, 2.2, 3.8, 5.4].map((angle) => ({
-    x: cx + Math.cos(angle) * 1.9,
-    z: cz + Math.sin(angle) * 1.9,
+    x: cx + Math.cos(angle) * 6,
+    z: cz + Math.sin(angle) * 6,
     angle: angle + Math.PI / 2,
   }));
 }
@@ -214,14 +347,14 @@ export interface BusStopPosition {
   angle: number;
 }
 
-/** Pontos de ônibus nas calçadas das duas ruas (RF-31, v0.18.0): um em cada
- *  lado da rua principal e um na rua vertical, fora dos postes e dos prédios.
+/** Pontos de ônibus nas calçadas (RF-31, v0.18.0): desenhados, mas sem
+ *  ônibus — o ônibus fica para depois da 1.4.0 (PLANO-FINAL.md §13).
  *  `angle` gira o banco para olhar a pista. */
 export function busStopPositions(): BusStopPosition[] {
   const stops: BusStopPosition[] = [
-    { x: -12, z: 1.7, angle: Math.PI },
-    { x: 12, z: -1.7, angle: 0 },
-    { x: 1.7, z: -12, angle: -Math.PI / 2 },
+    { x: -60, z: -25.5, angle: Math.PI },
+    { x: 60, z: 25.5, angle: 0 },
+    { x: -30.5, z: -60, angle: -Math.PI / 2 },
   ];
   return stops.filter((stop) => !isInsideFootprint(stop.x, stop.z, 0.8));
 }
@@ -231,10 +364,10 @@ export function busStopPositions(): BusStopPosition[] {
 export function trashBinPositions(): StreetLampPosition[] {
   const { x: cx, z: cz } = cityLayout.plaza;
   const bins: StreetLampPosition[] = [
-    { x: cx - 2.85, z: cz - 2.85 },
-    { x: cx + 2.85, z: cz - 2.85 },
-    { x: cx - 2.85, z: cz + 2.85 },
-    { x: cx + 2.85, z: cz + 2.85 },
+    { x: cx - 18, z: cz - 13 },
+    { x: cx + 18, z: cz - 13 },
+    { x: cx - 18, z: cz + 13 },
+    { x: cx + 18, z: cz + 13 },
     ...busStopPositions().map((stop) => ({ x: stop.x + 0.95, z: stop.z })),
   ];
   return bins.filter((bin) => !isInsideFootprint(bin.x, bin.z, 0.5));
@@ -247,11 +380,11 @@ export interface SportsCourtRect {
   depth: number;
 }
 
-/** Quadrazinha no sudoeste livre do mapa (RF-31, v0.18.0): retângulo vazio
- *  entre a Montadora, a Mina e as casas do oeste — sem encostar em nenhum
- *  footprint (o cliente desenha piso e marcações). */
+/** Quadra na metade oeste da praça (RF-31, v0.18.0): retângulo livre
+ *  dentro da praça de 40×30 m, sem encostar na fonte nem sair da praça
+ *  (o cliente desenha piso e marcações). */
 export function sportsCourtRect(): SportsCourtRect {
-  return { x: -19, z: 4, width: 7, depth: 4 };
+  return { x: -11.5, z: 0, width: 15, depth: 10 };
 }
 
 export interface StreetSignPosition {
@@ -261,14 +394,15 @@ export interface StreetSignPosition {
   angle: number;
 }
 
-/** Placas de rua nos 4 cantos do cruzamento central (RF-31, v0.25.0):
- *  poste + chapa verde nas calçadas, fora dos postes de luz e dos prédios. */
+/** Placas de rua nos 4 cantos do cruzamento da Rua da Matriz com a
+ *  Rua da Praça Norte (RF-31, v0.25.0): poste + chapa verde nas calçadas,
+ *  fora dos postes de luz e dos prédios. */
 export function streetSignPositions(): StreetSignPosition[] {
   const signs: StreetSignPosition[] = [
-    { x: -1.95, z: -1.95, angle: Math.PI / 4 },
-    { x: 1.95, z: -1.95, angle: -Math.PI / 4 },
-    { x: -1.95, z: 1.95, angle: (3 * Math.PI) / 4 },
-    { x: 1.95, z: 1.95, angle: Math.PI + Math.PI / 4 },
+    { x: -31.5, z: -26.5, angle: Math.PI / 4 },
+    { x: -20.5, z: -26.5, angle: -Math.PI / 4 },
+    { x: -31.5, z: -15.5, angle: (3 * Math.PI) / 4 },
+    { x: -20.5, z: -15.5, angle: Math.PI + Math.PI / 4 },
   ];
   return signs.filter((sign) => !isInsideFootprint(sign.x, sign.z, 0.5));
 }
@@ -280,36 +414,16 @@ export interface PlaygroundRect {
   depth: number;
 }
 
-/** Parquinho a leste da praça (RF-31, v0.25.0): retângulo livre entre a
- *  fonte (raio 2,5 em 0,10), a rua vertical (x≈0) e a casa-4 (x≈9, z≈12) —
+/** Parquinho na metade leste da praça (RF-31, v0.25.0): retângulo livre
+ *  dentro da praça de 40×30 m, sem encostar na fonte nem sair da praça —
  *  o cliente desenha piso emborrachado, escorregador, balanço e gangorra. */
 export function playgroundRect(): PlaygroundRect {
-  return { x: 5.2, z: 10, width: 3.4, depth: 2.6 };
+  return { x: 11.5, z: 0, width: 13, depth: 10 };
 }
 
-export interface PierLayout {
-  /** Eixo do píer (corre para o sul, da areia para o mar). */
-  x: number;
-  width: number;
-  zStart: number;
-  zEnd: number;
-  /** Barco ancorado no fim do píer (posição no mar). */
-  boat: { x: number; z: number; angle: number };
-}
-
-/** Píer ao sul da cidade (RF-31, v0.25.0): sai da borda da laje (z=19) pela
- *  praia até o mar (a faixa de areia vai até z≈22,5; o mar está em y<0). O
- *  barco fica ancorado no fim, já sobre a água. Fora de todo footprint. */
-export function pierLayout(): PierLayout {
-  const x = 6;
-  return {
-    x,
-    width: 1.6,
-    zStart: cityLayout.depth / 2,
-    zEnd: cityLayout.depth / 2 + 6.5,
-    boat: { x: x + 2.2, z: cityLayout.depth / 2 + 8, angle: Math.PI / 5 },
-  };
-}
+// Píer e barco: removidos na Fase A — o porto e o comércio entre cidades
+// ficam para depois da 1.4.0 (PLANO-FINAL.md §13). O barco de comércio
+// (shared/boat.ts) segue existindo para o povoado, sem píer na cidade.
 
 export function isInsideFootprint(x: number, z: number, margin: number): boolean {
   return buildingFootprints().some((footprint) =>

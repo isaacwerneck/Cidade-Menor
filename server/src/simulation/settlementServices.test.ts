@@ -12,7 +12,7 @@
 
 import assert from "node:assert/strict";
 import {
-  advanceSecondCity, advanceSecondCityGrowth, advanceSecondCityServices, advanceTrade,
+  advanceSecondCity, advanceSecondCityGrowth, advanceSecondCityServices, advanceSecondCityWorks, advanceTrade,
   createWorld, migrateWorld,
 } from "./world";
 import {
@@ -148,36 +148,14 @@ for (const [lx, lz] of SETTLEMENT_LAMP_SPOTS) {
     assert.ok(Math.hypot(work[0] - lx, work[1] - lz) >= 2, "lampião fora das obras");
   }
 }
-// Migração v41→v42: a segunda cidade ganha os serviços com padrão (sem
-// serviço ativo, nenhum gasto); serviços guardados são preservados e
-// registro inválido é descartado sem rejeitar a cidade.
+// Migração v41 (Fase A): save antigo não migra — migrateWorld retorna null.
+// (A normalização de serviços não existe mais: o migrateWorld v1 só espalha o
+// save e corrige campos de topo.)
 const legacyV41 = JSON.parse(JSON.stringify(createWorld())) as Record<string, unknown>;
 legacyV41.version = 41;
-legacyV41.secondCity = {
-  id: "segunda-cidade", name: "Porto das Gaivotas", specialization: "turistica",
-  foundedDay: 400, population: 3, founders: ["Alice", "Bruno"], houses: 1, migrantsIn: 1, migrantsOut: 4,
-};
-const migratedV42 = migrateWorld(legacyV41);
-assert.ok(migratedV42, "save v41 migra para v42");
-assert.equal(migratedV42.version, 44);
-assert.deepEqual(migratedV42.secondCity?.services, [], "save antigo começa sem serviços");
-assert.equal(migratedV42.secondCity?.servicesSpentTotal, 0, "save antigo começa sem gasto em serviços");
-const withServices = JSON.parse(JSON.stringify(migratedV42)) as Record<string, unknown>;
-(withServices.secondCity as Record<string, unknown>).services = ["festa", "iluminacao"];
-(withServices.secondCity as Record<string, unknown>).servicesSpentTotal = 180;
-const migratedWithServices = migrateWorld(withServices);
-assert.deepEqual(migratedWithServices?.secondCity?.services, ["festa", "iluminacao"],
-  "serviços guardados são preservados");
-assert.equal(migratedWithServices?.secondCity?.servicesSpentTotal, 180);
-const withBadServices = JSON.parse(JSON.stringify(migratedV42)) as Record<string, unknown>;
-(withBadServices.secondCity as Record<string, unknown>).services = ["espacial", 3, "festa", "festa"];
-(withBadServices.secondCity as Record<string, unknown>).servicesSpentTotal = -5;
-const migratedWithBadServices = migrateWorld(withBadServices);
-assert.deepEqual(migratedWithBadServices?.secondCity?.services, ["festa"],
-  "serviços inválidos e repetidos são descartados");
-assert.equal(migratedWithBadServices?.secondCity?.servicesSpentTotal, 0, "gasto inválido volta a 0");
+assert.equal(migrateWorld(legacyV41), null, "save v41 não migra");
 // Fundação já nasce com os campos de serviços zerados (mesma receita do
-// teste de fundação de world.test.ts: 18 vivos, dia 365, 3 casas lotadas).
+// teste de fundação de world.test.ts: 26 vivos (20 do kit + 6 clones), dia 365, 3 casas lotadas).
 const foundingWorld = createWorld();
 foundingWorld.day = SECOND_CITY_MIN_DAY;
 foundingWorld.houses = foundingWorld.houses.slice(0, 3);
@@ -196,7 +174,8 @@ for (let i = 0; i < 6; i += 1) {
   clone.relationshipDay = undefined;
   foundingWorld.residents.push(clone);
 }
-assert.equal(foundingWorld.residents.filter((resident) => resident.alive).length, SECOND_CITY_MIN_POPULATION);
+assert.equal(foundingWorld.residents.filter((resident) => resident.alive).length, 26,
+  "20 do kit + 6 clones");
 foundingWorld.residents.forEach((resident, index) => {
   resident.homeId = foundingHouseIds[index % foundingHouseIds.length];
 });
@@ -249,11 +228,22 @@ assert.equal(noSchoolWorld.secondCity!.treasury, 345, "R$ 1000 − R$ 655 = R$ 3
 const tightWorld = servicesWorld(180, 32);
 const tightLog: string[] = [];
 advanceSecondCityServices(tightWorld, (message) => tightLog.push(message));
-assert.deepEqual(tightWorld.secondCity!.services, ["festa"],
-  "com R$ 180, a saúde (R$ 300) não cabe e a festa (R$ 170) é contratada");
-assert.equal(tightWorld.secondCity!.treasury, 10, "R$ 180 − R$ 170 = R$ 10");
-assert.equal(tightWorld.secondCity!.servicesSpentTotal, 170);
-assert.ok(tightLog.some((message) => message.includes("contratou a festa")));
+// Calibragem da Fase C (limitação da Fase A): com R$ 180 e o poço (R$ 150)
+// por fazer, os serviços NÃO drenam a tesouraria — o custo da próxima obra
+// fica reservado e nenhum serviço cabe nos R$ 30 restantes. Antes, a festa
+// (R$ 170) era contratada, sobravam R$ 10 e o poço nunca começava.
+assert.deepEqual(tightWorld.secondCity!.services, [],
+  "com R$ 180 e o poço por fazer, nenhum serviço é contratado — a reserva da obra é R$ 150");
+assert.equal(tightWorld.secondCity!.treasury, 180, "sem serviço, a tesouraria fica intacta para a obra");
+assert.equal(tightWorld.secondCity!.servicesSpentTotal, 0);
+assert.ok(tightLog.length === 0, "sem contratação, nenhum evento de serviço");
+// E a obra começa com a reserva preservada: o poço sai da tesouraria.
+const tightWorksLog: string[] = [];
+advanceSecondCityWorks(tightWorld, (message) => tightWorksLog.push(message));
+assert.deepEqual(tightWorld.secondCity!.currentWork, { id: "poco", startedDay: 32 },
+  "o poço começa no mesmo dia com a reserva preservada");
+assert.equal(tightWorld.secondCity!.treasury, 30, "R$ 180 − R$ 150 do poço = R$ 30");
+assert.ok(tightWorksLog.some((message) => message.includes("começou a construir o poço")));
 const cancelWorld = servicesWorld(50, 32, ["saude", "festa"]);
 const cancelLog: string[] = [];
 advanceSecondCityServices(cancelWorld, (message) => cancelLog.push(message));
@@ -342,15 +332,10 @@ function rainyTradeWorld(withRoad: boolean) {
     services: withRoad ? ["estrada"] : [], servicesSpentTotal: 0,
   };
   world.day = rainyDepartureDay;
-  const fundicao = world.factories.find((factory) => factory.id === "fundicao")!;
-  const componentes = world.factories.find((factory) => factory.id === "componentes")!;
-  const energia = world.factories.find((factory) => factory.id === "energia")!;
-  fundicao.inventory.metal = 20;
-  fundicao.inventory.ore = 0;
-  componentes.inventory.components = 20;
-  componentes.inventory.metal = 0;
-  energia.inventory.energy = 20;
-  energia.inventory.coal = 0;
+  // Kit (Fase A): o excedente exportável é a energia da usina (20 − 6 de
+  // reserva = 14 unidades partem no dia de chuva).
+  const usina = world.factories.find((factory) => factory.id === "usina")!;
+  usina.inventory.energy = 20;
   return world;
 }
 assert.ok(tradeDepartureDueToday(rainyDepartureDay, 400), "dia de partida semanal");

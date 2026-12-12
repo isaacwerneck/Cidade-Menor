@@ -84,44 +84,12 @@ assert.equal(settlementWorkCompleteToday(100, 105, 5), true, "entrega no dia sta
 assert.equal(settlementWorksSummaryFor([]), "nenhuma obra");
 assert.equal(settlementWorksSummaryFor(["poco", "praca"]), "poço, praça");
 assert.equal(settlementWorksSummaryFor(["espacial"]), "nenhuma obra", "id inválido não vira rótulo");
-// Migração v39→v40: a segunda cidade ganha as obras com padrão (sem obra
-// em andamento, nenhuma pronta, nenhum gasto); obra guardada é preservada
-// e registro inválido é descartado sem rejeitar a cidade.
+// Migração v39 (Fase A): save antigo não migra — migrateWorld retorna null.
+// (A normalização de obras não existe mais: o migrateWorld v1 só espalha o
+// save e corrige campos de topo.)
 const legacyV39 = JSON.parse(JSON.stringify(createWorld())) as Record<string, unknown>;
 legacyV39.version = 39;
-legacyV39.secondCity = {
-  id: "segunda-cidade", name: "Porto das Gaivotas", specialization: "turistica",
-  foundedDay: 400, population: 3, founders: ["Alice", "Bruno"], houses: 1, migrantsIn: 1, migrantsOut: 4,
-};
-const migratedV40 = migrateWorld(legacyV39);
-assert.ok(migratedV40, "save v39 migra para v40");
-assert.equal(migratedV40.version, 44);
-assert.equal(migratedV40.secondCity?.currentWork, undefined, "save antigo começa sem obra em andamento");
-assert.deepEqual(migratedV40.secondCity?.worksBuilt, [], "save antigo começa sem obras prontas");
-assert.equal(migratedV40.secondCity?.worksSpentTotal, 0, "save antigo começa sem gasto em obras");
-assert.equal(migratedV40.secondCity?.worksBuiltTotal, 0, "save antigo começa sem obra concluída");
-const withWorks = JSON.parse(JSON.stringify(migratedV40)) as Record<string, unknown>;
-(withWorks.secondCity as Record<string, unknown>).currentWork = { id: "ponte", startedDay: 700 };
-(withWorks.secondCity as Record<string, unknown>).worksBuilt = ["poco", "praca"];
-(withWorks.secondCity as Record<string, unknown>).worksSpentTotal = 400;
-(withWorks.secondCity as Record<string, unknown>).worksBuiltTotal = 2;
-const migratedWithWorks = migrateWorld(withWorks);
-assert.deepEqual(migratedWithWorks?.secondCity?.currentWork, { id: "ponte", startedDay: 700 },
-  "obra em andamento guardada é preservada");
-assert.deepEqual(migratedWithWorks?.secondCity?.worksBuilt, ["poco", "praca"], "obras prontas guardadas são preservadas");
-assert.equal(migratedWithWorks?.secondCity?.worksSpentTotal, 400);
-assert.equal(migratedWithWorks?.secondCity?.worksBuiltTotal, 2);
-const withBadWorks = JSON.parse(JSON.stringify(migratedV40)) as Record<string, unknown>;
-(withBadWorks.secondCity as Record<string, unknown>).currentWork = { id: "espacial", startedDay: 0 };
-(withBadWorks.secondCity as Record<string, unknown>).worksBuilt = ["poco", "poco", "espacial", 3];
-(withBadWorks.secondCity as Record<string, unknown>).worksSpentTotal = -5;
-(withBadWorks.secondCity as Record<string, unknown>).worksBuiltTotal = -1;
-const migratedWithBadWorks = migrateWorld(withBadWorks);
-assert.equal(migratedWithBadWorks?.secondCity?.currentWork, undefined, "obra inválida é descartada");
-assert.deepEqual(migratedWithBadWorks?.secondCity?.worksBuilt, ["poco"],
-  "obras prontas inválidas e repetidas são descartadas");
-assert.equal(migratedWithBadWorks?.secondCity?.worksSpentTotal, 0, "gasto inválido volta a 0");
-assert.equal(migratedWithBadWorks?.secondCity?.worksBuiltTotal, 0, "contador inválido volta a 0");
+assert.equal(migrateWorld(legacyV39), null, "save v39 não migra");
 // Fundação já nasce com os campos de obras zerados (mesma receita do teste
 // de fundação de world.test.ts: 18 vivos, dia 365, 3 casas lotadas).
 const foundingWorld = createWorld();
@@ -142,7 +110,8 @@ for (let i = 0; i < 6; i += 1) {
   clone.relationshipDay = undefined;
   foundingWorld.residents.push(clone);
 }
-assert.equal(foundingWorld.residents.filter((resident) => resident.alive).length, SECOND_CITY_MIN_POPULATION);
+assert.equal(foundingWorld.residents.filter((resident) => resident.alive).length, 26,
+  "20 do kit + 6 clones");
 foundingWorld.residents.forEach((resident, index) => {
   resident.homeId = foundingHouseIds[index % foundingHouseIds.length];
 });

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { ItemId } from "../../../shared/types";
+import type { ItemId, WorldState } from "../../../shared/types";
 import { advanceCondoFees, advanceConstruction, advanceFinancing, advanceHousing, advanceJobMarket, advanceLife, advancePerformanceReviews, advancePurchases, advanceRent, advanceSales, advanceSecondCity, advanceSecondCityGovernment, advanceSecondCityGrowth, advanceSecondCitySpecialization, advanceTrade, createWorld, houseLabelFor, migrateWorld, tickWorld } from "./world";
 import {
   clampHouseCondition, CONDO_FEE_PER_MONTH, condoFeeFor, CONDOMINIUM_CONSTRUCTION_COST_FACTOR, CONDOMINIUM_CONSTRUCTION_DURATION_DAYS, CONDOMINIUM_HOUSE_CAPACITY,
@@ -17,11 +17,11 @@ import {
 } from "../../../shared/housing";
 import { tickResidents } from "../agents/residents";
 import { dateFromAbsoluteDay, seasonForMonth } from "../../../shared/calendar";
-import { allHouseLots, buildingFootprints, cityLayout, collegeDoor, condominiumForUnitId, condominiumUnits, factoryDoor, homeDoor, houseDoor, houseLotById, schoolDoor, villageForUnitId, villageUnits } from "../../../shared/layout";
-import { findPath, isPositionBlocked, pathLength } from "../../../shared/navigation";
+import { allHouseLots, buildingFootprints, cityLayout, doorForLot, emptyLots, factoryDoor, homeDoor, houseDoor, houseLotById, isOnSidewalk, lotById, lots, lotsOverlap, resourceSites, schoolDoor, STARTER_KIT, streets } from "../../../shared/layout";
+import { findPath, isPositionBlocked, isRouteWalkable, isWalkablePoint, pathLength } from "../../../shared/navigation";
 import {
   clampViewSize, distanceMeters, distanceToPolyline, elevationAt, formatDistance, generateTerrain,
-  hydrologyForSeed, MAX_VIEW_SIZE, METERS_PER_UNIT, MIN_VIEW_SIZE, RIVER_HALF_WIDTH_UNITS,
+  hydrologyForSeed, MACRO_METERS_PER_UNIT, MAX_VIEW_SIZE, METERS_PER_UNIT, MIN_VIEW_SIZE, RIVER_HALF_WIDTH_UNITS,
   SECONDARY_ISLAND_CENTER_X, SECONDARY_ISLAND_CENTER_Z, SECONDARY_ISLAND_DEPTH_UNITS, SECONDARY_ISLAND_NAME,
   SECONDARY_ISLAND_WIDTH_UNITS, secondaryIslandGridForSeed, secondaryIslandSummaryForSeed, smoothedElevationAt, summarizeTerrain, terrainAt,
   travelTimeMinutes, viewWidthMeters, walkingMinutesBetween,
@@ -29,8 +29,8 @@ import {
 } from "../../../shared/terrain";
 import {
   AWNING_COLORS, busStopPositions, factoryDetailForId, factoryGatehouseForId, factoryGatehousePosition,
-  houseDetailForId, isInsideFootprint, pierLayout, playgroundRect, plazaBenchPositions, sportsCourtRect,
-  streetLampPositions, streetSignPositions, trashBinPositions, VEGETATION_SCATTER_COUNT, vegetationScatterForSeed,
+  houseDetailForId, isInsideFootprint, playgroundRect, plazaBenchPositions, sportsCourtRect,
+  streetLampPositions, streetSignPositions, trashBinPositions, VEGETATION_MIN_SPACING_M, VEGETATION_SCATTER_COUNT, vegetationScatterForSeed,
   HOUSE_ROOF_COLORS, HOUSE_WALL_COLORS,
 } from "../../../shared/cityDetail";
 import {
@@ -61,10 +61,10 @@ import {
   SECOND_CITY_OCCUPANCY_THRESHOLD, SECOND_CITY_PRESSURE_DAYS,
   SECOND_CITY_MIN_POPULATION, SECOND_CITY_SCHOOL_HOUSES, SECOND_CITY_TAX_PER_RESIDENT_PER_MONTH,
   SECOND_CITY_UPKEEP_PER_HOUSE_PER_MONTH, SETTLEMENT_HOUSE_SPOTS, SETTLEMENT_MARKET_SPOT,
-  SETTLEMENT_SCHOOL_SPOT, SETTLEMENT_TOWNHALL_SPOT, specializationForIsland, weeklyProductionFor,
+  SETTLEMENT_SCHOOL_SPOT, SETTLEMENT_TOWNHALL_SPOT, setSecondCityEnabled, specializationForIsland, weeklyProductionFor,
 } from "../../../shared/secondCity";
 import {
-  BOAT_LEG_LABELS, BOAT_MOORED_ANGLE, BOAT_RETURN_DAYS, boatHeadingOnRoute, boatPointOnRoute, boatPositionFor, boatRoute, floatDayFor,
+  BOAT_LEG_LABELS, BOAT_MOORED_ANGLE, BOAT_RETURN_DAYS, boatHeadingOnRoute, boatPointOnRoute, boatPositionFor, boatRoute, floatDayFor, MAIN_PIER_ANCHOR,
 } from "../../../shared/boat";
 import {
   BOAT_CAPACITY_UNITS, deliveredImportUnits, exportPriceFor, exportRevenueFor, importPriceFor,
@@ -84,6 +84,46 @@ import {
   sexForId, shiftForId, shouldDieByAge, shouldMoveOut,
   stageForAge, TECNICO_COMPLETION_DAYS, wageAfterProfessionChange, wageForShift, wageMultiplierForProfession,
 } from "../../../shared/life";
+
+// Kit inicial da Fase A (modelo final, PLANO-FINAL §3–§4): createWorld(seed)
+// gera 20 pessoas em 7 famílias, 7 casas, os 10 edifícios do kit, zero
+// faculdade/hospital/prefeitura; mesma seed → mesmo kit; nenhum lote se
+// sobrepõe; toda casa tem frente para uma rua (porta na calçada).
+{
+  const kitA = createWorld(20261211);
+  const kitB = createWorld(20261211);
+  assert.equal(kitA.version, 1, "save do modelo final é v1");
+  assert.equal(kitA.layoutVersion, 1, "layout do modelo final é v1");
+  assert.equal(kitA.residents.length, 20, "kit inicial tem 20 pessoas");
+  assert.equal(new Set(kitA.residents.map((r) => r.homeId)).size, 7, "kit inicial tem 7 famílias (uma casa por família)");
+  assert.equal(kitA.houses.length, 7, "kit inicial tem 7 casas");
+  assert.equal(kitA.factories.length, 9, "kit inicial tem 9 locais de trabalho");
+  assert.deepEqual([...STARTER_KIT.buildings].sort(),
+    ["escola", "fazenda", "mata", "mercado", "oficina", "padaria", "pedreira", "posto", "praca", "usina"],
+    "os 10 edifícios do kit");
+  assert.ok(kitA.factories.every((f) => STARTER_KIT.buildings.includes(f.id)), "toda fábrica é do kit");
+  assert.ok(STARTER_KIT.buildings.filter((id) => id !== "praca").every((id) => kitA.factories.some((f) => f.id === id)),
+    "todo edifício do kit (menos a praça) tem fábrica");
+  assert.ok(![...lots, ...resourceSites, ...kitA.factories].some((item) => ["faculdade", "hospital", "prefeitura"].includes(item.id)),
+    "zero faculdade/hospital/prefeitura no kit");
+  assert.ok(kitA.residents.slice(0, 17).every((r) => r.ageYears >= 18)
+    && kitA.residents.slice(17).every((r) => r.ageYears < 18), "17 adultos primeiro, depois 3 crianças");
+  assert.ok(kitA.residents.every((r) => r.skills.length <= 3), "no máximo 3 habilidades por pessoa");
+  assert.equal(kitA.residents.filter((r) => r.jobFactoryId !== "").length, 17, "17 trabalhadores empregados");
+  const kitSummary = (world: WorldState) => JSON.stringify({
+    residents: world.residents.map((r) => [r.name, r.homeId, r.jobFactoryId, r.skills]),
+    houses: world.houses.map((h) => h.id),
+    factories: world.factories.map((f) => f.id),
+  });
+  assert.equal(kitSummary(kitA), kitSummary(kitB), "mesma seed gera o mesmo kit");
+  assert.deepEqual(lotsOverlap(), [], "nenhum lote se sobrepõe");
+  assert.ok(allHouseLots().every((lot) => {
+    const door = doorForLot(lot);
+    return isOnSidewalk(door.x, door.z);
+  }), "toda casa tem a porta na calçada da sua rua");
+  assert.equal(emptyLots().length, 6, "6 lotes vazios de reserva para a Fase D");
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(kitA)))?.version, 1, "save v1 carrega");
+}
 
 // Calendário puro: fronteiras de mês/ano e estações (hemisfério sul).
 assert.deepEqual(dateFromAbsoluteDay(1), { year: 1, month: 1, dayOfMonth: 1 });
@@ -205,111 +245,24 @@ assert.equal(pickHire([{ id: "resident-906", profession: "ajudante", ambition: 0
 assert.ok(hiringWageFor(0.5, "especialista") > hiringWageFor(0.5, "operador"), "salário de contratação deveria respeitar a profissão");
 assert.ok(hiringWageFor(0.5, "operador") > 0);
 
-// Migração v3 → v4 preserva a cidade e preenche os campos de vida.
+// Migração (Fase A, modelo final): saves antigos (v3–v44) não migram —
+// migrateWorld retorna null e loadWorld faz backup + cria mundo novo.
+// Save v1 é aceito e volta com version 1.
 const legacy = createWorld();
 const legacyV3 = JSON.parse(JSON.stringify(legacy)) as Record<string, unknown>;
 legacyV3.version = 3;
-delete legacyV3.year;
-delete legacyV3.month;
-for (const resident of legacyV3.residents as Record<string, unknown>[]) {
-  delete resident.birthDay;
-  delete resident.ageYears;
-  delete resident.health;
-  delete resident.lifespanYears;
-}
-const migrated = migrateWorld(legacyV3);
-assert.ok(migrated, "migração v3→v4 retornou nula");
-assert.equal(migrated.version, 44);
-assert.equal(migrated.seed, legacy.seed);
-assert.equal(migrated.residents.length, legacy.residents.length);
-assert.equal(migrated.factories.length, legacy.factories.length);
-assert.ok(migrated.residents.every((r) => Number.isFinite(r.birthDay) && r.health >= 0 && r.health <= 100 && r.lifespanYears >= 68));
+assert.equal(migrateWorld(legacyV3), null, "save v3 não migra");
+const legacyV44 = JSON.parse(JSON.stringify(legacy)) as Record<string, unknown>;
+legacyV44.version = 44;
+assert.equal(migrateWorld(legacyV44), null, "save v44 não migra");
 assert.equal(migrateWorld({ foo: 1 }), null);
 assert.equal(migrateWorld(null), null);
-
-// Migração v4 → v5: preenche vida/família sem apagar ninguém e forma casais da casa.
-const legacyV4 = JSON.parse(JSON.stringify(migrated)) as Record<string, unknown>;
-legacyV4.version = 4;
-for (const resident of legacyV4.residents as Record<string, unknown>[]) {
-  delete resident.sex;
-  delete resident.alive;
-  delete resident.partnerId;
-  delete resident.parentIds;
-  delete resident.lastBirthDay;
-}
-const migratedV5 = migrateWorld(legacyV4);
-assert.ok(migratedV5, "migração v4→v5 retornou nula");
-assert.equal(migratedV5.version, 44);
-assert.equal(migratedV5.residents.length, migrated.residents.length);
-assert.ok(migratedV5.residents.every((r) => (r.sex === "F" || r.sex === "M") && r.alive === true && Array.isArray(r.parentIds)));
-assert.ok(migratedV5.residents.slice(0, 2).every((r) => r.partnerId), "casal inicial da casa 1 não formado na migração");
-
-// Migração v5 → v6: escolaridade presumida pela idade, sem apagar ninguém.
-const legacyV5 = JSON.parse(JSON.stringify(migratedV5)) as Record<string, unknown>;
-legacyV5.version = 5;
-for (const resident of legacyV5.residents as Record<string, unknown>[]) {
-  delete resident.educationLevel;
-  delete resident.educationDays;
-  delete resident.lastSchoolDay;
-}
-const migratedV6 = migrateWorld(legacyV5);
-assert.ok(migratedV6, "migração v5→v6 retornou nula");
-assert.equal(migratedV6.version, 44);
-assert.equal(migratedV6.residents.length, migratedV5.residents.length);
-assert.ok(migratedV6.residents.every((r) => ["nenhum", "fundamental", "medio", "concluido"].includes(r.educationLevel) && r.educationDays >= 0));
-assert.ok(migratedV6.residents.slice(0, 12).every((r) => r.educationLevel === "concluido"), "adultos iniciais deveriam vir com estudos concluídos na migração");
-
-// Migração v6 → v7: saída de casa começa como "ainda não saiu", sem apagar ninguém.
-const legacyV6 = JSON.parse(JSON.stringify(migratedV6)) as Record<string, unknown>;
-legacyV6.version = 6;
-for (const resident of legacyV6.residents as Record<string, unknown>[]) delete resident.movedOutDay;
-const migratedV7 = migrateWorld(legacyV6);
-assert.ok(migratedV7, "migração v6→v7 retornou nula");
-assert.equal(migratedV7.version, 44);
-assert.equal(migratedV7.residents.length, migratedV6.residents.length);
-assert.equal(migratedV7.seed, migratedV6.seed);
-assert.ok(migratedV7.residents.every((r) => r.movedOutDay === undefined), "save antigo não deveria nascer com saída de casa registrada");
-
-// Migração v7 → v8: faculdade/profissão presumidos pela idade/id, sem apagar ninguém.
-const legacyV7 = JSON.parse(JSON.stringify(migratedV7)) as Record<string, unknown>;
-legacyV7.version = 7;
-for (const resident of legacyV7.residents as Record<string, unknown>[]) {
-  delete resident.higherTrack;
-  delete resident.higherDays;
-  delete resident.lastHigherDay;
-  delete resident.profession;
-}
-const migratedV8 = migrateWorld(legacyV7);
-assert.ok(migratedV8, "migração v7→v8 retornou nula");
-assert.equal(migratedV8.version, 44);
-assert.equal(migratedV8.residents.length, migratedV7.residents.length);
-assert.equal(migratedV8.seed, migratedV7.seed);
-assert.ok(migratedV8.residents.every((r) =>
-  ["nenhum", "tecnico", "faculdade"].includes(r.higherTrack)
-  && r.higherDays >= 0
-  && ["ajudante", "operador", "tecnico", "especialista"].includes(r.profession)
-  && Number.isFinite(r.wagePerHour) && r.wagePerHour >= 0));
-assert.ok(
-  migratedV8.residents.slice(0, 12).every((r) => r.profession === professionFor(r)),
-  "profissão presumida deveria derivar da escolaridade",
-);
-assert.ok(
-  migratedV8.residents.some((r) => r.profession === "tecnico" || r.profession === "especialista"),
-  "nenhum adulto presumido com profissão qualificada",
-);
-
-// Migração v8 → v9: exigência de profissão por fábrica preenchida, sem apagar ninguém.
-const legacyV8 = JSON.parse(JSON.stringify(migratedV8)) as Record<string, unknown>;
-legacyV8.version = 8;
-for (const factory of legacyV8.factories as Record<string, unknown>[]) delete factory.requiredProfession;
-const migratedV9 = migrateWorld(legacyV8);
-assert.ok(migratedV9, "migração v8→v9 retornou nula");
-assert.equal(migratedV9.version, 44);
-assert.equal(migratedV9.residents.length, migratedV8.residents.length);
-assert.equal(migratedV9.factories.length, migratedV8.factories.length);
-assert.ok(migratedV9.factories.every((f) => ["ajudante", "operador", "tecnico", "especialista"].includes(f.requiredProfession)));
-assert.equal(migratedV9.factories.find((f) => f.id === "componentes")?.requiredProfession, "tecnico");
-assert.equal(migratedV9.factories.find((f) => f.id === "mina")?.requiredProfession, "ajudante");
+const migrated = migrateWorld(JSON.parse(JSON.stringify(legacy)));
+assert.ok(migrated, "save v1 deveria migrar");
+assert.equal(migrated.version, 1);
+assert.equal(migrated.seed, legacy.seed);
+assert.equal(migrated.residents.length, 20);
+assert.equal(migrated.factories.length, 9);
 
 // Morte natural ao atingir a expectativa; parceiro fica sem parceiro.
 const deathWorld = createWorld();
@@ -333,8 +286,12 @@ assert.equal(healthWorld.residents[0].alive, false);
 assert.equal(healthWorld.residents[0].causeOfDeath, "saúde crítica");
 
 // Nascimento: casal elegível, dia da rolagem, bebê registrado e cooldown aplicado.
+// A mãe é uma mulher adulta com parceiro e sem filhos no kit (a primeira mulher
+// do mundo varia por seed e pode já ter filhos).
 const birthWorld = createWorld();
-const mother = birthWorld.residents.find((r) => r.sex === "F")!;
+const mother = birthWorld.residents.find((r) => r.sex === "F" && r.ageYears >= 18 && r.partnerId
+  && !birthWorld.residents.some((c) => c.parentIds.includes(r.id)))!;
+assert.ok(mother, "kit tem mulher adulta com parceiro e sem filhos");
 const father = birthWorld.residents.find((r) => r.id === mother.partnerId)!;
 mother.ageYears = 25;
 father.ageYears = 27;
@@ -428,60 +385,19 @@ assert.ok(sawStudying, "criança em idade escolar nunca foi vista estudando");
 assert.ok(pupil.educationDays > 100, "presença escolar não foi contada");
 assert.equal(pupil.educationLevel, "fundamental");
 
-// Faculdade (v0.9.0): universitária de 20 anos cursa das 13h às 17h, conta
-// presença 1×/dia e sai do trabalho na hora da aula (nunca trabalha 13h–17h).
+// Faculdade (Fase A): sem faculdade/técnico no kit inicial — a matrícula
+// automática no superior está travada (advanceDay não matricula ninguém),
+// mesmo para um jovem de 19 anos com o médio concluído.
 const collegeWorld = createWorld();
-const undergrad = collegeWorld.residents[0];
-undergrad.ageYears = 20;
-undergrad.birthDay = collegeWorld.day - 20 * 365;
+const undergrad = collegeWorld.residents.find((r) => r.ageYears === 19)!;
+assert.ok(undergrad, "kit tem jovem de 19 anos");
 undergrad.educationLevel = "concluido";
 undergrad.educationDays = 4380;
-undergrad.higherTrack = "faculdade";
-undergrad.higherDays = 100;
-undergrad.lastHigherDay = 0;
-undergrad.profession = "operador";
-undergrad.jobFactoryId = "mina";
-undergrad.state = "idle";
-undergrad.nextDecisionTick = 0;
-undergrad.needs = { energy: 95, hunger: 95, fun: 85, social: 85 };
-undergrad.position = { x: 0, z: 0 };
-collegeWorld.minuteOfDay = 12 * 60 + 30; // 12h30, antes da aula
-let sawCollege = false;
-for (let index = 0; index < 1440; index += 1) {
-  tickWorld(collegeWorld);
-  const hourNow = collegeWorld.minuteOfDay / 60;
-  const undergradState: string = undergrad.state;
-  if (undergradState === "studying" && undergrad.location === "college") sawCollege = true;
-  if (hourNow >= 13 && hourNow < 17) {
-    assert.notEqual(undergradState, "working", "universitário não pode estar trabalhando na hora da aula");
-  }
-}
-assert.ok(sawCollege, "universitária nunca foi vista na faculdade");
-assert.ok(undergrad.higherDays > 100, "presença na faculdade não foi contada");
-assert.ok(undergrad.lastHigherDay >= 1, "dia de aula superior não foi registrado");
-
-// Conclusão: a uma aula de formar, a chegada completa a faculdade, vira
-// especialista e o salário sobe.
-const graduatingWorld = createWorld();
-const senior = graduatingWorld.residents[1];
-senior.ageYears = 22;
-senior.birthDay = graduatingWorld.day - 22 * 365;
-senior.educationLevel = "concluido";
-senior.educationDays = 4380;
-senior.higherTrack = "faculdade";
-senior.higherDays = FACULDADE_COMPLETION_DAYS - 1;
-senior.lastHigherDay = 0;
-senior.profession = "operador";
-const wageBeforeGraduation = senior.wagePerHour;
-senior.state = "idle";
-senior.nextDecisionTick = 0;
-senior.needs = { energy: 95, hunger: 95, fun: 85, social: 85 };
-senior.position = { x: 0, z: 0 };
-graduatingWorld.minuteOfDay = 12 * 60 + 30;
-for (let index = 0; index < 2000; index += 1) tickWorld(graduatingWorld);
-assert.equal(isHigherEdCompleted(senior.higherTrack, senior.higherDays), true, "não concluiu a faculdade no teste");
-assert.equal(senior.profession, "especialista");
-assert.ok(senior.wagePerHour > wageBeforeGraduation, "salário não subiu ao virar especialista");
+undergrad.higherTrack = "nenhum";
+undergrad.higherDays = 0;
+for (let index = 0; index < 2 * 5760; index += 1) tickWorld(collegeWorld);
+assert.equal(undergrad.higherTrack, "nenhum", "matrícula no superior está travada na Fase A");
+assert.ok(collegeWorld.residents.every((r) => (r.location as string) !== "college"), "ninguém vai para a faculdade");
 
 // Sair da casa dos pais (v0.8.0): adulta com emprego muda para a casa com vaga;
 // menor fica; casal jovem sai junto; população inicial (sem pais) nunca sai.
@@ -568,8 +484,9 @@ assert.equal(youngDaughter.homeId, sonInLaw.homeId, "casal deveria morar junto n
 assert.notEqual(youngDaughter.homeId, coupleMother.homeId);
 assert.ok(coupleLog.some((message) => message.includes("saíram da casa dos pais")), "evento de saída do casal ausente");
 
-// Mercado de trabalho (v0.10.0): operador perde o posto de técnico, técnico
-// desempregado é contratado, menor nunca entra e aposentado sai do posto.
+// Mercado de trabalho (v0.10.0, kit da Fase A): operador perde o posto de
+// técnico na Escola, técnico desempregado é contratado, menor nunca entra e
+// aposentado sai do posto da Usina.
 const marketWorld = createWorld();
 for (const resident of marketWorld.residents) {
   resident.ageYears = 10;
@@ -579,11 +496,15 @@ for (const resident of marketWorld.residents) {
 const underqualifiedWorker = marketWorld.residents[0];
 underqualifiedWorker.ageYears = 30;
 underqualifiedWorker.profession = "operador";
-underqualifiedWorker.jobFactoryId = "componentes";
+underqualifiedWorker.jobFactoryId = "escola";
 underqualifiedWorker.wagePerHour = 12;
 const qualifiedUnemployed = marketWorld.residents[1];
 qualifiedUnemployed.ageYears = 28;
 qualifiedUnemployed.profession = "tecnico";
+// Escola (Fase D, §3.1): o posto de professor exige a habilidade de ensino,
+// além do nível de técnico — sem ela, a vaga fica aberta e o mercado leva
+// o candidato para outra fábrica.
+qualifiedUnemployed.skills = ["ensino", "atendimento"];
 // Prova (v0.20.0): diligência alta garante nota acima do limiar de técnico.
 qualifiedUnemployed.personality.diligence = 0.95;
 const minorUnemployed = marketWorld.residents[2];
@@ -592,7 +513,7 @@ minorUnemployed.profession = "especialista";
 const retireeWorker = marketWorld.residents[3];
 retireeWorker.ageYears = 66;
 retireeWorker.profession = "operador";
-retireeWorker.jobFactoryId = "mina";
+retireeWorker.jobFactoryId = "usina";
 retireeWorker.wagePerHour = 12;
 const marketLog: string[] = [];
 // Candidatura espontânea + prova (v0.20.0): ele se candidata no seu dia
@@ -602,9 +523,9 @@ for (let attemptDay = 0; attemptDay < 90 && qualifiedUnemployed.jobFactoryId ===
   advanceJobMarket(marketWorld, (message) => marketLog.push(message));
   marketWorld.day += 1;
 }
-assert.notEqual(underqualifiedWorker.jobFactoryId, "componentes", "operador não pode ficar no posto de técnico");
-assert.ok(marketLog.some((m) => m.includes(`${underqualifiedWorker.name} perdeu o posto na Componentes`)), "evento de desqualificação ausente");
-assert.equal(qualifiedUnemployed.jobFactoryId, "componentes", "técnico desempregado deveria ser contratado após a prova");
+assert.notEqual(underqualifiedWorker.jobFactoryId, "escola", "operador não pode ficar no posto de técnico");
+assert.ok(marketLog.some((m) => m.includes(`${underqualifiedWorker.name} perdeu o posto na Escola`)), "evento de desqualificação ausente");
+assert.equal(qualifiedUnemployed.jobFactoryId, "escola", "técnico desempregado deveria ser contratado após a prova");
 assert.ok(qualifiedUnemployed.wagePerHour > 0, "contratado deveria receber salário");
 assert.ok(qualifiedUnemployed.examAttempts >= 1 && qualifiedUnemployed.lastExamScore >= examThresholdFor("tecnico"), "contratação deveria registrar a prova aprovada");
 assert.ok(["manha", "tarde", "noite"].includes(qualifiedUnemployed.shift), "contratado deveria ter turno atribuído");
@@ -612,8 +533,8 @@ assert.equal(minorUnemployed.jobFactoryId, "", "menor nunca é contratado, mesmo
 assert.equal(retireeWorker.jobFactoryId, "", "aposentado sai do posto");
 assert.equal(retireeWorker.wagePerHour, 0);
 
-// Mudança de carreira: sem desempregado qualificado, técnico da mina (exigência
-// menor) sobe para a vaga de técnico em Componentes.
+// Mudança de carreira: sem desempregado qualificado, técnico da usina (exigência
+// menor) sobe para a vaga de técnico na Escola.
 const poachWorld = createWorld();
 for (const resident of poachWorld.residents) {
   resident.ageYears = 12;
@@ -623,16 +544,18 @@ for (const resident of poachWorld.residents) {
 const climbingWorker = poachWorld.residents[0];
 climbingWorker.ageYears = 32;
 climbingWorker.profession = "tecnico";
-climbingWorker.jobFactoryId = "mina";
+climbingWorker.jobFactoryId = "usina";
+// Subir para a Escola (Fase D, §3.1) também exige a habilidade de ensino.
+climbingWorker.skills = ["ensino", "alvenaria"];
 // Mobilidade também exige candidatura + prova (v0.20.0); diligência alta passa.
 climbingWorker.personality.diligence = 0.95;
 const poachLog: string[] = [];
-for (let attemptDay = 0; attemptDay < 90 && climbingWorker.jobFactoryId !== "componentes"; attemptDay += 1) {
+for (let attemptDay = 0; attemptDay < 90 && climbingWorker.jobFactoryId !== "escola"; attemptDay += 1) {
   advanceJobMarket(poachWorld, (message) => poachLog.push(message));
   poachWorld.day += 1;
 }
-assert.equal(climbingWorker.jobFactoryId, "componentes", "técnico deveria subir para a vaga mais exigente");
-assert.ok(poachLog.some((m) => m.includes("trocou a Mina pela Componentes")), "evento de mudança de carreira ausente");
+assert.equal(climbingWorker.jobFactoryId, "escola", "técnico deveria subir para a vaga mais exigente");
+assert.ok(poachLog.some((m) => m.includes("trocou a Usina pela Escola")), "evento de mudança de carreira ausente");
 
 // Aniversário na virada do dia: envelhece 1 ano e registra o evento.
 const aging = createWorld();
@@ -648,8 +571,8 @@ assert.ok(aging.events.some((event) => event.message.includes(`${celebrant.name}
 const world = createWorld();
 for (let index = 0; index < 28800; index += 1) tickWorld(world);
 
-assert.ok(world.residents.length >= 12, "população inicial sumiu");
-assert.equal(world.factories.length, 6);
+assert.ok(world.residents.length >= 20, "população inicial sumiu");
+assert.equal(world.factories.length, 9, "kit tem 9 locais de trabalho");
 assert.equal(world.mode, "observer");
 assert.ok(world.procedural.resources.length >= 30);
 assert.ok(world.day >= 5, `esperava vários dias simulados, veio dia ${world.day}`);
@@ -723,22 +646,10 @@ for (let day = 2; day <= 2 + SEPARATION_ROLL_DAYS; day += 1) {
 assert.ok(separationDayFound > 0, "casal encontra seu dia de separação em até 3650 dias");
 assert.equal(separationDueToday("resident-1", "resident-2", 42), separationDueToday("resident-2", "resident-1", 42), "rolagem de separação é determinística e simétrica");
 
-// Migração v9→v10: casais existentes ganham relationshipDay = dia da migração.
-const legacyV9 = JSON.parse(JSON.stringify(migratedV9)) as Record<string, unknown>;
-legacyV9.version = 9;
-for (const resident of legacyV9.residents as Array<Record<string, unknown>>) delete resident.relationshipDay;
-const migratedV10 = migrateWorld(legacyV9);
-assert.ok(migratedV10, "migração v9→v10 retornou nula");
-assert.equal(migratedV10.version, 44);
-assert.equal(migratedV10.residents.length, migratedV9.residents.length);
-assert.ok(
-  migratedV10.residents.filter((r) => r.partnerId).every((r) => r.relationshipDay === migratedV10.day),
-  "casal migrado deveria ganhar relationshipDay = dia da migração",
-);
-assert.ok(
-  migratedV10.residents.filter((r) => !r.partnerId).every((r) => r.relationshipDay === undefined),
-  "solteiro migrado não deveria ganhar relationshipDay",
-);
+// Migração v9 (Fase A): save antigo não migra — migrateWorld retorna null.
+const legacyV9 = createWorld(4242);
+(legacyV9 as { version: number }).version = 9;
+assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV9))), null, "save v9 não migra");
 
 // Namoro entre casas na simulação: dois solteiros adultos de casas diferentes
 // formam casal no dia determinístico do par e um se muda para a casa com vaga.
@@ -818,43 +729,52 @@ assert.equal(outfitDurabilityDays("fina"), 1095);
 assert.ok(outfitCost(outfitForId("resident-7", 0, { ageYears: 30, hasJob: false })) > 0);
 assert.ok(presumedOutfitWearDays("resident-7") >= 0 && presumedOutfitWearDays("resident-7") < 365);
 
-// Migração v10→v11: todo mundo ganha conjunto (geração 0) sem apagar ninguém.
-const legacyV10 = JSON.parse(JSON.stringify(migratedV10)) as Record<string, unknown>;
-legacyV10.version = 10;
-for (const resident of legacyV10.residents as Array<Record<string, unknown>>) delete resident.outfit;
-const migratedV11 = migrateWorld(legacyV10);
-assert.ok(migratedV11, "migração v10→v11 retornou nula");
-assert.equal(migratedV11.version, 44);
-assert.equal(migratedV11.residents.length, migratedV10.residents.length);
-assert.ok(migratedV11.residents.every((r) => r.outfit && r.outfit.generation === 0), "todo migrado ganha conjunto geração 0");
-assert.ok(
-  migratedV11.residents.every((r) => r.outfit.top >= 0 && r.outfit.top < 8 && r.outfit.bottom >= 0 && r.outfit.bottom < 8 && r.outfit.shoes >= 0 && r.outfit.shoes < 6),
-  "índices de cor dentro das paletas",
-);
-
-// Migração v11→v12: resumo do terreno derivado da seed, sem apagar ninguém
-// nem trocar o mapa (a cidade atual vira o núcleo da ilha).
-const legacyV11 = JSON.parse(JSON.stringify(migratedV11)) as Record<string, unknown>;
-legacyV11.version = 11;
-delete legacyV11.terrain;
-const migratedV12 = migrateWorld(legacyV11);
-assert.ok(migratedV12, "migração v11→v12 retornou nula");
-assert.equal(migratedV12.version, 44);
-assert.equal(migratedV12.seed, migratedV11.seed);
-assert.equal(migratedV12.residents.length, migratedV11.residents.length);
-assert.equal(migratedV12.terrain.seed, migratedV12.seed);
-assert.equal(migratedV12.terrain.metersPerUnit, METERS_PER_UNIT);
-assert.equal(migratedV12.terrain.coreKind, "planicie", "núcleo da cidade atual é planície na ilha");
-assert.ok(migratedV12.terrain.maxElevationMeters > 100, "ilha tem relevo acima do núcleo");
-assert.ok(migratedV12.terrain.seaPercent > 10 && migratedV12.terrain.seaPercent < 90, "ilha cercada por mar sem ser só mar");
-assert.deepEqual(migratedV12.terrain, terrainSummaryForSeedSafe(migratedV12.seed));
-function terrainSummaryForSeedSafe(seed: number) {
-  return summarizeTerrain(generateTerrain(seed));
+// Migração do conjunto (correção pós-revisão da Fase F): save de antes
+// do kit da Fase E guarda o conjunto sem topKind/bottomKind/shoeKind/
+// coat/hat/pattern — o HUD lia `undefined`. A migração completa os
+// campos do id + geração e preserva cor, estilo, qualidade e desgaste.
+{
+  const oldWorld = JSON.parse(JSON.stringify(createWorld(20261211))) as ReturnType<typeof createWorld>;
+  for (const resident of oldWorld.residents) {
+    const outfit = resident.outfit as unknown as Record<string, unknown>;
+    delete outfit.topKind; delete outfit.bottomKind; delete outfit.shoeKind;
+    delete outfit.coat; delete outfit.hat; delete outfit.pattern;
+  }
+  const migrated = migrateWorld(oldWorld)!;
+  assert.ok(migrated, "save v1 com conjunto antigo migra");
+  for (const resident of migrated.residents) {
+    assert.ok(resident.outfit.topKind, `${resident.name}: topKind preenchido na migração`);
+    assert.ok(resident.outfit.bottomKind, `${resident.name}: bottomKind preenchido na migração`);
+    assert.ok(resident.outfit.shoeKind, `${resident.name}: shoeKind preenchido na migração`);
+    assert.ok(resident.outfit.coat, `${resident.name}: coat preenchido na migração`);
+    assert.ok(resident.outfit.hat, `${resident.name}: hat preenchido na migração`);
+    assert.ok(resident.outfit.pattern, `${resident.name}: pattern preenchido na migração`);
+  }
+  const first = oldWorld.residents[0];
+  const firstMigrated = migrated.residents[0];
+  assert.equal(firstMigrated.outfit.top, first.outfit.top, "cor de cima do save é preservada");
+  assert.equal(firstMigrated.outfit.style, first.outfit.style, "estilo do save é preservado");
+  assert.equal(firstMigrated.outfit.quality, first.outfit.quality, "qualidade do save é preservada");
+  assert.equal(firstMigrated.outfit.wearDays, first.outfit.wearDays, "desgaste do save é preservado");
+  assert.equal(firstMigrated.outfit.topKind,
+    outfitForId(first.id, 0, { ageYears: first.ageYears, hasJob: first.jobFactoryId !== "" }).topKind,
+    "campo derivado é o do id + geração");
 }
 
-// Zoom por níveis tipo mapa (v0.16.0): faixas contíguas sem buraco, agregado
-// longe (cidade ou mais), detalhe perto, limites e largura da tela coerentes
-// com a escala 1u = 100 m.
+// Migração v10 (Fase A): save antigo não migra — migrateWorld retorna null.
+const legacyV10 = createWorld(4242);
+(legacyV10 as { version: number }).version = 10;
+assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV10))), null, "save v10 não migra");
+
+// Migração v11 (Fase A): save antigo não migra — migrateWorld retorna null.
+const legacyV11 = createWorld(4242);
+(legacyV11 as { version: number }).version = 11;
+assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV11))), null, "save v11 não migra");
+
+// Zoom por níveis tipo mapa (v0.16.0, Fase A): faixas contíguas sem buraco,
+// agregado longe (cidade ou mais), detalhe perto, limites e largura da tela
+// coerentes com a escala única 1u = 1 m (prédio 4–8, rua 8–20, bairro 20–50,
+// cidade 50–120, ilha 120–200, arquipélago 200–260).
 {
   assert.equal(ZOOM_LEVELS[0].id, "arquipelago");
   assert.equal(ZOOM_LEVELS[ZOOM_LEVELS.length - 1].id, "predio");
@@ -862,18 +782,19 @@ function terrainSummaryForSeedSafe(seed: number) {
     assert.equal(ZOOM_LEVELS[i].maxViewSize, ZOOM_LEVELS[i - 1].minViewSize, `níveis contíguos em ${ZOOM_LEVELS[i].id}`);
   }
   assert.equal(zoomLevelForViewSize(200).id, "arquipelago");
-  assert.equal(zoomLevelForViewSize(100).id, "ilha");
-  assert.equal(zoomLevelForViewSize(40).id, "cidade");
+  assert.equal(zoomLevelForViewSize(150).id, "ilha");
+  assert.equal(zoomLevelForViewSize(100).id, "cidade");
+  assert.equal(zoomLevelForViewSize(40).id, "bairro");
   assert.equal(zoomLevelForViewSize(20).id, "bairro");
   assert.equal(zoomLevelForViewSize(8).id, "rua");
   assert.equal(zoomLevelForViewSize(4.5).id, "predio");
-  assert.ok(zoomLevelForViewSize(40).aggregate, "na cidade as pessoas são agregadas");
-  assert.ok(zoomLevelForViewSize(100).aggregate, "na ilha as pessoas são agregadas");
-  assert.ok(!zoomLevelForViewSize(20).aggregate, "no bairro há corpo detalhado");
+  assert.ok(zoomLevelForViewSize(100).aggregate, "na cidade as pessoas são agregadas");
+  assert.ok(zoomLevelForViewSize(150).aggregate, "na ilha as pessoas são agregadas");
+  assert.ok(!zoomLevelForViewSize(40).aggregate, "no bairro há corpo detalhado");
   assert.equal(clampViewSize(0), MIN_VIEW_SIZE);
   assert.equal(clampViewSize(10000), MAX_VIEW_SIZE);
   assert.equal(clampViewSize(Number.NaN), MIN_VIEW_SIZE);
-  assert.equal(viewWidthMeters(10, 2), 4000, "viewSize 10 com tela 2:1 cobre 4 km");
+  assert.equal(viewWidthMeters(10, 2), 40, "viewSize 10 com tela 2:1 cobre 40 m");
   assert.equal(viewWidthMeters(10, 2), distanceMeters({ x: 0, z: 0 }, { x: 40, z: 0 }));
 }
 
@@ -908,9 +829,12 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.ok(logs.some((m) => m.includes("comprou roupa nova")), "compra de roupa registrada no evento");
 }
 
-// Pathfinding (v0.13.0, Fase 0 restante): A* em grade contorna os prédios,
-// prefere as ruas, chega no destino exato quando ele é livre e nunca termina
-// dentro de um obstáculo (fonte da praça).
+// Pathfinding (v0.13.0, Fase 0 restante; reescrito na Fase B, v1.0.0): A*
+// em grade de 0,5 m contorna os prédios, prefere a calçada, chega no
+// destino exato quando ele é livre e nunca termina dentro de um obstáculo
+// (fonte da praça). Fase B: só rua, calçada, praça e vão de porta são
+// caminháveis — o miolo de lote não é caminho, então a rota contorna o
+// lote inteiro, não só o prédio.
 {
   const segmentSamplesClear = (from: { x: number; z: number }, to: { x: number; z: number }) => {
     const steps = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.z - from.z) / 0.2));
@@ -926,6 +850,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.deepEqual(findPath(from, to), route, "rota é determinística para a mesma origem/destino");
   assert.ok(route.length > 0, "casa→fábrica tem rota");
   assert.deepEqual(route[route.length - 1], to, "destino livre é alcançado exatamente (porta da fábrica)");
+  assert.ok(isRouteWalkable(from, route), "casa→fábrica só por rua/calçada (nada de atalho por lote)");
   let previous: { x: number; z: number } = from;
   for (const point of route) {
     assert.ok(segmentSamplesClear(previous, point), `trecho até (${point.x.toFixed(1)},${point.z.toFixed(1)}) não atravessa prédio`);
@@ -934,21 +859,34 @@ function terrainSummaryForSeedSafe(seed: number) {
   const straight = Math.hypot(to.x - from.x, to.z - from.z);
   assert.ok(pathLength(from, route) >= straight - 0.001, "rota não é menor que a reta (geometria)");
   assert.ok(pathLength(from, route) < straight * 2 + 10, "desvio não é absurdo");
-  // Par cuja reta cruza a Mina e a Fundição: a rota precisa contornar (mais longa que a reta).
-  const crossFrom = { x: -21, z: -8 };
-  const crossTo = { x: 0, z: -8 };
+  // Par cuja reta cruza o lote da casa-2 (Rua da Matriz → Rua do Comércio,
+  // na altura da Praça Norte): a rota precisa contornar o lote inteiro
+  // (mais longa que a reta) e só andar por rua/calçada. No modelo antigo
+  // a reta cortava o quintal; na Fase B, o miolo do lote é proibido.
+  const crossFrom = { x: -26, z: -36.5 };
+  const crossTo = { x: 26, z: -36.5 };
   const crossRoute = findPath(crossFrom, crossTo);
-  assert.ok(pathLength(crossFrom, crossRoute) > Math.hypot(crossTo.x - crossFrom.x, crossTo.z - crossFrom.z), "reta através de prédios vira contorno");
+  assert.ok(pathLength(crossFrom, crossRoute) > Math.hypot(crossTo.x - crossFrom.x, crossTo.z - crossFrom.z), "reta através de lote vira contorno");
+  assert.ok(isRouteWalkable(crossFrom, crossRoute), "contorno só por rua/calçada");
   let crossPrevious: { x: number; z: number } = crossFrom;
   for (const point of crossRoute) {
     assert.ok(segmentSamplesClear(crossPrevious, point), "contorno não atravessa prédio");
     crossPrevious = point;
   }
+  // Miolo de lote não é caminhável (Fase B): o centro de cada lote
+  // construído/vazio e o centro de cada sítio de recurso estão fora do caminho.
+  for (const lot of lots) {
+    if (lot.use === "praça") continue;
+    assert.equal(isWalkablePoint(lot.x, lot.z), false, `miolo do lote ${lot.id} não é caminho`);
+  }
+  for (const site of resourceSites) {
+    assert.equal(isWalkablePoint(site.x, site.z), false, `miolo do sítio ${site.id} não é caminho`);
+  }
 
-  // Toda porta de casa alcança toda porta de fábrica, escola e faculdade.
+  // Toda porta de casa alcança toda porta de fábrica e da escola.
   const doors = [
     ...cityLayout.factories.map((factory) => factoryDoor(factory)),
-    schoolDoor(), collegeDoor(),
+    schoolDoor(),
     ...cityLayout.houses.map((house) => houseDoor(house)),
   ];
   for (const house of cityLayout.houses) {
@@ -964,7 +902,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   const fountainRoute = findPath({ x: 0, z: 0 }, cityLayout.plaza);
   const fountainEnd = fountainRoute[fountainRoute.length - 1];
   assert.equal(isPositionBlocked(fountainEnd.x, fountainEnd.z), false, "ninguém anda para dentro da fonte");
-  assert.ok(Math.hypot(fountainEnd.x - cityLayout.plaza.x, fountainEnd.z - cityLayout.plaza.z) < 3, "termina encostado na fonte, não longe");
+  assert.ok(Math.hypot(fountainEnd.x - cityLayout.plaza.x, fountainEnd.z - cityLayout.plaza.z) < 5, "termina encostado na fonte (6×6 m), não longe");
 
   // Integração: em 12h simuladas, morador andando na cidade nunca fica dentro de prédio.
   const navWorld = createWorld(777);
@@ -1013,7 +951,7 @@ function terrainSummaryForSeedSafe(seed: number) {
   for (const bench of benches) {
     assert.equal(isInsideFootprint(bench.x, bench.z, 0.35), false, "banco fora da fonte");
     const distance = Math.hypot(bench.x - cityLayout.plaza.x, bench.z - cityLayout.plaza.z);
-    assert.ok(distance > 1.5 && distance < 2.4, "banco ao redor da fonte");
+    assert.ok(distance > 5 && distance < 7, "banco ao redor da fonte (6 m do centro, fonte 6×6)");
   }
 }
 
@@ -1086,12 +1024,6 @@ function terrainSummaryForSeedSafe(seed: number) {
     assert.equal(isInsideFootprint(corner.x, corner.z, 0.3), false,
       `parquinho fora de prédio (${corner.x},${corner.z})`);
   }
-  const pier = pierLayout();
-  assert.ok(pier.zEnd > pier.zStart && pier.width > 0, "píer tem comprimento e largura");
-  assert.equal(pier.zStart, cityLayout.depth / 2, "píer começa na borda sul da cidade");
-  assert.ok(pier.boat.z > pier.zEnd, "barco ancorado além do fim do píer, no mar");
-  assert.equal(isInsideFootprint(pier.x, pier.zStart + 0.5, 0.3), false, "píer fora dos footprints");
-  assert.equal(isInsideFootprint(pier.boat.x, pier.boat.z, 0.3), false, "barco fora dos footprints");
 }
 
 // Portaria de fábrica + vegetação por altitude (v0.32.0, RF-31/RF-32):
@@ -1106,8 +1038,8 @@ function terrainSummaryForSeedSafe(seed: number) {
     const pos = factoryGatehousePosition(factory);
     assert.equal(isInsideFootprint(pos.x, pos.z, 0.3), false,
       `portaria da ${factory.id} fora dos footprints (${pos.x},${pos.z})`);
-    assert.ok(Math.abs(pos.z) < Math.abs(factory.z), "portaria entre a fábrica e a rua");
-    assert.ok(Math.abs(pos.x - factory.x) > 2, "portaria ao lado da porta, não na frente dela");
+    const doorDistance = Math.hypot(pos.x - factoryDoor(factory).x, pos.z - factoryDoor(factory).z);
+    assert.ok(doorDistance > 2 && doorDistance < 5, "portaria ao lado da porta, não na frente dela");
   }
   assert.equal(vegetationDensityForQuality("baixo"), 0.4, "baixo poda a vegetação para 40%");
   assert.equal(vegetationDensityForQuality("medio"), 0.7, "médio poda a vegetação para 70%");
@@ -1121,10 +1053,10 @@ function terrainSummaryForSeedSafe(seed: number) {
   for (let i = 0; i < scatter.length; i += 1) {
     const item = scatter[i];
     kinds.add(item.kind);
-    assert.ok(Math.abs(item.x) > 28 || Math.abs(item.z) > 21, `pé ${i} fora da laje da cidade`);
+    assert.ok(Math.abs(item.x) > 205 || Math.abs(item.z) > 155, `pé ${i} fora da laje da cidade (400×300 m + 5 m)`);
     assert.equal(isInsideFootprint(item.x, item.z, 0.5), false, `pé ${i} fora de prédio`);
     assert.ok(item.scale >= 0.7 && item.scale <= 1.4, `pé ${i} com escala 0,7–1,4`);
-    const sample = terrainAt(grid, item.x, item.z);
+    const sample = terrainAt(grid, item.x / MACRO_METERS_PER_UNIT, item.z / MACRO_METERS_PER_UNIT);
     assert.notEqual(sample.kind, "mar", `pé ${i} nunca no mar`);
     assert.equal(sample.waterBody, "nenhuma", `pé ${i} nunca em rio/lago`);
     const expected = sample.kind === "praia"
@@ -1138,12 +1070,14 @@ function terrainSummaryForSeedSafe(seed: number) {
             : "bush";
     assert.equal(item.kind, expected, `pé ${i} com tipo do terreno (${sample.kind}/${sample.vegetation})`);
     for (let j = 0; j < i; j += 1) {
-      assert.ok(Math.hypot(item.x - scatter[j].x, item.z - scatter[j].z) >= 1.4,
-        `pés ${i} e ${j} com espaçamento mínimo`);
+      assert.ok(Math.hypot(item.x - scatter[j].x, item.z - scatter[j].z) >= VEGETATION_MIN_SPACING_M,
+        `pés ${i} e ${j} com espaçamento mínimo de ${VEGETATION_MIN_SPACING_M} m`);
     }
   }
-  assert.ok(kinds.has("round") && kinds.has("bush"), "planície tem redonda e arbusto");
-  assert.ok(kinds.has("pine"), "colina/montanha tem pinheiro");
+  // Num raio de 3 km da cidade, o terreno da seed tem planície (arbusto) e
+  // colina (pinheiro); "round" (vale/floresta) só aparece se o terreno num
+  // raio de 3 km tiver vale ou floresta — não é garantido por seed.
+  assert.ok(kinds.has("bush") && kinds.has("pine"), "entorno tem arbusto e pinheiro");
   assert.notDeepEqual(vegetationScatterForSeed(777), scatter, "seed diferente, espalhamento diferente");
 }
 
@@ -1173,17 +1107,18 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.equal(rainDropCountFor({ kind: "fog", intensity: 1, label: "neblina" }), 0, "neblina sem gotas");
 }
 
-// Mundo/escala (v0.15.0, Fase 0.5): escala fixa, ilha determinística por seed,
+// Mundo/escala (v0.15.0, Fase A): escala única 1u = 1 m na cidade, ilha
+// determinística por seed na camada macro (1 unidade macro = 100 m),
 // núcleo construível preservado e custo de obra por terreno.
 {
-  assert.equal(METERS_PER_UNIT, 100);
-  assert.equal(distanceMeters({ x: 0, z: 0 }, { x: 1, z: 0 }), 100, "1 unidade = 100 m");
+  assert.equal(METERS_PER_UNIT, 1, "escala única: 1 unidade = 1 m");
+  assert.equal(distanceMeters({ x: 0, z: 0 }, { x: 1, z: 0 }), 1, "1 unidade = 1 m");
   assert.equal(formatDistance(350), "350 m");
   assert.equal(formatDistance(1800), "1,8 km");
   assert.equal(travelTimeMinutes(5000, "pe"), 60, "5 km a pé a 5 km/h = 60 min");
   assert.equal(travelTimeMinutes(15000, "bicicleta"), 60, "15 km de bicicleta a 15 km/h = 60 min");
   const commute = walkingMinutesBetween(houseDoor(cityLayout.houses[0]), factoryDoor(cityLayout.factories[0]));
-  assert.ok(commute > 5 && commute < 60, `deslocamento casa→fábrica coerente: ${commute} min a pé`);
+  assert.ok(commute > 1 && commute < 5, `deslocamento casa→fábrica coerente na cidade de 400×300 m: ${commute} min a pé`);
 
   const grid = generateTerrain(20261211);
   assert.deepEqual(generateTerrain(20261211).heightsMeters, grid.heightsMeters, "mesma seed, mesma ilha");
@@ -1204,14 +1139,15 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.ok(elevationAt(grid, -170, -120) < 0);
   assert.equal(terrainAt(grid, -170, -120).buildable, false, "mar não é construível");
 
-  // Toda a cidade atual (lotes, casas, fábricas, escola, faculdade) é construível.
+  // Toda a cidade atual (lotes vazios, casas) é construível — as coordenadas
+  // da cidade são metros; o terreno macro é amostrado em unidades de 100 m.
   for (const lot of gridSeedLots()) {
-    const sample = terrainAt(grid, lot.x, lot.z);
+    const sample = terrainAt(grid, lot.x / MACRO_METERS_PER_UNIT, lot.z / MACRO_METERS_PER_UNIT);
     assert.equal(sample.buildable, true, `lote ${lot.id} construível`);
     assert.ok(sample.buildCostMultiplier >= 1 && sample.buildCostMultiplier < 1.6, `lote ${lot.id} custo são: ${sample.buildCostMultiplier}×`);
   }
   for (const house of cityLayout.houses) {
-    assert.equal(terrainAt(grid, house.x, house.z).buildable, true, `${house.id} em terreno construível`);
+    assert.equal(terrainAt(grid, house.x / MACRO_METERS_PER_UNIT, house.z / MACRO_METERS_PER_UNIT).buildable, true, `${house.id} em terreno construível`);
   }
 
   // Terreno difícil custa mais: pico da ilha × núcleo, e praia alaga mais que o núcleo.
@@ -1228,8 +1164,8 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.ok(beachFlood > center.floodRisk, "praia alaga mais que o núcleo");
   assert.ok(beachFlood >= 0, "ilha tem praia");
 
-  // Mundo novo já nasce na v12 com o resumo da sua seed.
-  assert.equal(createWorld(555).version, 44);
+  // Mundo novo já nasce no save v1 (Fase A) com o resumo da sua seed.
+  assert.equal(createWorld(555).version, 1);
   assert.equal(createWorld(555).terrain.seed, 555);
 }
 
@@ -1246,6 +1182,7 @@ function terrainSummaryForSeedSafe(seed: number) {
       theme: "dia",
       showLandUse: false, showTransport: false, showLandPrice: false,
       showWorks: false, showAlerts: false,
+      showShortage: false, showHousingDemand: false,
     },
     "opções válidas passam intactas (camadas de mapa ausentes usam o padrão desligado)",
   );
@@ -1262,8 +1199,8 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.equal(shadowsEnabledForQuality("baixo"), false, "baixo desliga sombras");
   assert.equal(shadowsEnabledForQuality("medio"), true);
   assert.equal(shadowsEnabledForQuality("alto"), true);
-  // Opção visual não entra no save: mundo novo continua v13 com os mesmos campos.
-  assert.equal(createWorld(999).version, 44);
+  // Opção visual não entra no save: mundo novo continua v1 com os mesmos campos.
+  assert.equal(createWorld(999).version, 1);
 }
 // Desempenho (v0.19.0): nota pura, desfechos de revisão, migração v12→v13 e
 // revisão trimestral na simulação (promoção, negociação, advertências, demissão).
@@ -1291,21 +1228,10 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.equal(presumedA, presumedPerformanceForId("resident-1", 0.8, 90), "desempenho presumido é determinístico");
   assert.ok(presumedA >= 0 && presumedA <= 100);
 
-  // Migração v12→v13: desempenho presumido, contadores zerados, ninguém apagado.
+  // Migração v12 (Fase A): save antigo não migra — migrateWorld retorna null.
   const legacyV12 = createWorld(4242);
   (legacyV12 as { version: number }).version = 12;
-  for (const resident of legacyV12.residents) {
-    delete (resident as Partial<typeof resident>).performance;
-    delete (resident as Partial<typeof resident>).lastReviewDay;
-    delete (resident as Partial<typeof resident>).workedDaysSinceReview;
-    delete (resident as Partial<typeof resident>).skippedDaysSinceReview;
-    delete (resident as Partial<typeof resident>).performanceWarnings;
-  }
-  const migratedV13 = migrateWorld(JSON.parse(JSON.stringify(legacyV12)));
-  assert.ok(migratedV13, "save v12 migra para v13");
-  assert.equal(migratedV13.version, 44);
-  assert.equal(migratedV13.residents.length, legacyV12.residents.length, "ninguém some na migração v13");
-  assert.ok(migratedV13.residents.every((r) => r.performance >= 0 && r.performance <= 100 && r.performanceWarnings === 0 && r.workedDaysSinceReview === 0));
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV12))), null, "save v12 não migra");
 
   // Revisão trimestral: empregada excelente sobe salário; empregada ruim acumula.
   const reviewWorld = createWorld(777);
@@ -1379,22 +1305,10 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.equal(wageForShift(100, "manha"), 100);
   assert.ok(wageForShift(100, "tarde") > 100 && wageForShift(100, "noite") > wageForShift(100, "tarde"), "tarde/noite pagam prêmio sobre a manhã");
 
-  // Migração v13→v14: turno determinístico e ficha de prova zerada, sem apagar ninguém.
-  const legacyV13 = createWorld(3131);
+  // Migração v13 (Fase A): save antigo não migra — migrateWorld retorna null.
+  const legacyV13 = createWorld(4242);
   (legacyV13 as { version: number }).version = 13;
-  for (const resident of legacyV13.residents) {
-    delete (resident as Partial<typeof resident>).shift;
-    delete (resident as Partial<typeof resident>).applicationDay;
-    delete (resident as Partial<typeof resident>).examAttempts;
-    delete (resident as Partial<typeof resident>).examCooldownUntilDay;
-    delete (resident as Partial<typeof resident>).lastExamScore;
-    delete (resident as Partial<typeof resident>).lastExamFactoryId;
-  }
-  const migratedV14 = migrateWorld(JSON.parse(JSON.stringify(legacyV13)));
-  assert.ok(migratedV14, "save v13 migra para v14");
-  assert.equal(migratedV14.version, 44);
-  assert.equal(migratedV14.residents.length, legacyV13.residents.length, "ninguém some na migração v14");
-  assert.ok(migratedV14.residents.every((r) => ["manha", "tarde", "noite"].includes(r.shift) && r.examAttempts === 0 && r.examCooldownUntilDay === 0 && r.lastExamScore === 0 && r.lastExamFactoryId === ""));
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV13))), null, "save v13 não migra");
 
   // Reprovação: diligência mínima nunca passa na prova de técnico; ganha
   // cooldown de 30 dias e pode tentar de novo quando a espera acaba.
@@ -1457,25 +1371,10 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.equal(record.lastRenovationDay, 12);
   assert.equal(record.renovations, 0);
 
-  // Migração v14→v15: as 6 casas ganham registro sem apagar ninguém; save
-  // já na v15 mantém a conservação guardada.
+  // Migração v14 (Fase A): save antigo não migra — migrateWorld retorna null.
   const legacyV14 = createWorld(4242);
   (legacyV14 as { version: number }).version = 14;
-  delete (legacyV14 as Partial<typeof legacyV14>).houses;
-  const migratedV15 = migrateWorld(JSON.parse(JSON.stringify(legacyV14)));
-  assert.ok(migratedV15, "save v14 migra para v15");
-  assert.equal(migratedV15.version, 44, "migração leva o save à versão atual");
-  assert.equal(migratedV15.residents.length, legacyV14.residents.length, "ninguém some na migração v15");
-  assert.deepEqual(migratedV15.houses.map((house) => house.id), cityLayout.houses.map((house) => house.id));
-  assert.ok(migratedV15.houses.every((house) => house.condition >= 55 && house.condition <= 95 && house.renovations === 0));
-  migratedV15.houses[0].condition = 42.5;
-  migratedV15.houses[0].renovations = 3;
-  migratedV15.houses[0].lastRenovationDay = 77;
-  const remigratedV15 = migrateWorld(JSON.parse(JSON.stringify(migratedV15)));
-  assert.ok(remigratedV15);
-  assert.equal(remigratedV15.houses[0].condition, 42.5, "condição guardada é preservada na remigração");
-  assert.equal(remigratedV15.houses[0].renovations, 3);
-  assert.equal(remigratedV15.houses[0].lastRenovationDay, 77);
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV14))), null, "save v14 não migra");
 
   // Reforma com material e mão de obra (v0.34.0): regras puras.
   assert.deepEqual(renovationMaterialFor(0), { metal: 0, components: 0 });
@@ -1501,6 +1400,17 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.ok(!isHouseUnderRenovation({ renovationStartedDay: 0, renovationProgress: 100 }));
   assert.ok(!isHouseUnderRenovation({ renovationStartedDay: 10, renovationProgress: 100 }));
 
+  // No kit inicial não há fundição nem fábrica de componentes: a casa decai
+  // até o piso e a reforma nem começa — material de reforma é tema da
+  // economia da Fase C (o fluxo completo é testado abaixo com as fábricas
+  // injetadas no fixture).
+  const kitHousingWorld = createWorld(778);
+  const kitHouse = kitHousingWorld.houses[0];
+  kitHouse.condition = 34.5;
+  advanceHousing(kitHousingWorld, () => {});
+  assert.equal(kitHouse.renovationStartedDay, 0, "sem fundição/componentes no kit, a reforma não começa");
+  assert.ok(kitHouse.condition >= HOUSE_CONDITION_FLOOR, "casa sem reforma decai até o piso, não abaixo");
+
   // Reforma paga por etapas: casa abaixo do limiar abre uma obra — o
   // material sai do estoque real das fábricas (metal da Fundição,
   // componentes da fábrica de Componentes) e a mão de obra é paga dia a
@@ -1516,10 +1426,12 @@ function terrainSummaryForSeedSafe(seed: number) {
   }
   payer.ageYears = 40;
   payer.money = 10000;
-  const foundry = housingWorld.factories.find((factory) => factory.id === "fundicao")!;
-  const componentsFactory = housingWorld.factories.find((factory) => factory.id === "componentes")!;
-  foundry.inventory.metal = 10;
-  componentsFactory.inventory.components = 10;
+  // Fundição e Componentes não existem no kit (Fase D): injetadas no fixture
+  // para testar o fluxo completo da reforma.
+  const foundryTemplate = housingWorld.factories[0];
+  const foundry = { ...foundryTemplate, id: "fundicao", name: "Fundição", inventory: { ...foundryTemplate.inventory, metal: 10 } };
+  const componentsFactory = { ...foundryTemplate, id: "componentes", name: "Componentes", inventory: { ...foundryTemplate.inventory, components: 10 } };
+  housingWorld.factories.push(foundry, componentsFactory);
   targetHouse.condition = 34.5;
   const decay = houseDecayPerDayForId(targetHouse.id);
   const conditionAfterDecay = Math.max(HOUSE_CONDITION_FLOOR, 34.5 - decay);
@@ -1619,41 +1531,10 @@ function terrainSummaryForSeedSafe(seed: number) {
   advanceHousing(housingWorld, (message) => noPayLog.push(message));
   assert.equal(soundHouse.condition, beforeDecay - houseDecayPerDayForId(soundHouse.id));
 
-  // Migração v24→v25: casas ganham os campos da reforma zerados; reforma em
-  // andamento guardada é preservada na remigração.
-  const legacyV24 = createWorld(4344);
+  // Migração v24 (Fase A): save antigo não migra — migrateWorld retorna null.
+  const legacyV24 = createWorld(4242);
   (legacyV24 as { version: number }).version = 24;
-  for (const house of legacyV24.houses) {
-    delete (house as Partial<typeof house>).renovationStartedDay;
-    delete (house as Partial<typeof house>).renovationProgress;
-    delete (house as Partial<typeof house>).renovationStartCondition;
-    delete (house as Partial<typeof house>).renovationDurationDays;
-    delete (house as Partial<typeof house>).renovationMaterialMetal;
-    delete (house as Partial<typeof house>).renovationMaterialComponents;
-    delete (house as Partial<typeof house>).renovationLaborPaidTotal;
-    delete (house as Partial<typeof house>).renovationMaterialCost;
-  }
-  const migratedV25 = migrateWorld(JSON.parse(JSON.stringify(legacyV24)));
-  assert.ok(migratedV25, "save v24 migra para v25");
-  assert.equal(migratedV25.version, 44);
-  assert.ok(
-    migratedV25.houses.every((house) => house.renovationStartedDay === 0 && house.renovationProgress === 100),
-    "save antigo começa sem reforma em andamento",
-  );
-  migratedV25.houses[0].renovationStartedDay = 50;
-  migratedV25.houses[0].renovationProgress = 42;
-  migratedV25.houses[0].renovationStartCondition = 30;
-  migratedV25.houses[0].renovationDurationDays = 7;
-  migratedV25.houses[0].renovationMaterialMetal = 5;
-  migratedV25.houses[0].renovationMaterialComponents = 4;
-  migratedV25.houses[0].renovationLaborPaidTotal = 75;
-  migratedV25.houses[0].renovationMaterialCost = 330;
-  const remigratedV25 = migrateWorld(JSON.parse(JSON.stringify(migratedV25)));
-  assert.ok(remigratedV25);
-  assert.equal(remigratedV25.houses[0].renovationProgress, 42, "reforma em andamento é preservada na remigração");
-  assert.equal(remigratedV25.houses[0].renovationLaborPaidTotal, 75);
-  assert.equal(remigratedV25.houses[0].renovationMaterialCost, 330);
-}
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV24))), null, "save v24 não migra");
 
 // Pedreiro da reforma (v0.35.0, Fase 3): a mão de obra tem um rosto — um
 // morador adulto da casa trabalha no canteiro das 8h às 17h, recebe a diária
@@ -1707,10 +1588,11 @@ function terrainSummaryForSeedSafe(seed: number) {
   builder.ageYears = 30;
   builder.money = 100;
   builder.jobFactoryId = ""; // desempregado: é o pedreiro, não o pagador
-  const builderFoundry = builderWorld.factories.find((factory) => factory.id === "fundicao")!;
-  const builderComponents = builderWorld.factories.find((factory) => factory.id === "componentes")!;
-  builderFoundry.inventory.metal = 10;
-  builderComponents.inventory.components = 10;
+  // Fundição e Componentes não existem no kit (Fase D): injetadas no fixture.
+  const builderTemplate = builderWorld.factories[0];
+  const builderFoundry = { ...builderTemplate, id: "fundicao", name: "Fundição", inventory: { ...builderTemplate.inventory, metal: 10 } };
+  const builderComponents = { ...builderTemplate, id: "componentes", name: "Componentes", inventory: { ...builderTemplate.inventory, components: 10 } };
+  builderWorld.factories.push(builderFoundry, builderComponents);
   builderHouse.condition = 34.5;
   const builderDecay = houseDecayPerDayForId(builderHouse.id);
   const builderConditionAfterDecay = Math.max(HOUSE_CONDITION_FLOOR, 34.5 - builderDecay);
@@ -1754,27 +1636,10 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.equal(builderHouse.renovationBuilderId, builderPayer.id, "pedreiro morto é substituído pelo outro adulto");
   assert.ok(builderHouse.renovationProgress > 0, "a obra continua com o novo pedreiro");
 
-  // Migração v25→v26: casas ganham o pedreiro zerado; pedreiro e contador
-  // guardados são preservados na remigração.
-  const legacyV25 = createWorld(4345);
+  // Migração v25 (Fase A): save antigo não migra — migrateWorld retorna null.
+  const legacyV25 = createWorld(4242);
   (legacyV25 as { version: number }).version = 25;
-  for (const house of legacyV25.houses) {
-    delete (house as Partial<typeof house>).renovationBuilderId;
-  }
-  for (const resident of legacyV25.residents) {
-    delete (resident as Partial<typeof resident>).builderRenovations;
-  }
-  const migratedV26 = migrateWorld(JSON.parse(JSON.stringify(legacyV25)));
-  assert.ok(migratedV26, "save v25 migra para v26");
-  assert.equal(migratedV26.version, 44);
-  assert.ok(migratedV26.houses.every((house) => house.renovationBuilderId === null), "save antigo começa sem pedreiro");
-  assert.ok(migratedV26.residents.every((resident) => resident.builderRenovations === 0), "save antigo começa sem reforma de pedreiro");
-  migratedV26.houses[0].renovationBuilderId = migratedV26.residents[1].id;
-  migratedV26.residents[1].builderRenovations = 3;
-  const remigratedV26 = migrateWorld(JSON.parse(JSON.stringify(migratedV26)));
-  assert.ok(remigratedV26);
-  assert.equal(remigratedV26.houses[0].renovationBuilderId, migratedV26.residents[1].id, "pedreiro guardado é preservado");
-  assert.equal(remigratedV26.residents[1].builderRenovations, 3, "contador de pedreiro é preservado");
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV25))), null, "save v25 não migra");
 
   // Rotina do pedreiro: em horário de obra ele vai ao canteiro em vez da
   // fábrica, sem contar falta nem receber salário de fábrica naquele dia.
@@ -1810,9 +1675,12 @@ function terrainSummaryForSeedSafe(seed: number) {
   }
   assert.equal(routineBuilder.state, "building", "pedreiro chega ao canteiro em horário de obra");
   assert.equal(routineBuilder.thought, "reformando a casa");
-  assert.equal(routineBuilder.location, "home", "canteiro é na própria casa");
+  // Fase B (v1.0.0): o canteiro fica na calçada, fora de casa — quem
+  // reforma está fora, trabalhando na rua (location "city", não "home").
+  assert.equal(routineBuilder.location, "city", "canteiro é na calçada, fora de casa");
   assert.equal(routineBuilder.skippedWorkDays, 0, "obra não conta como falta");
   assert.ok(!routineLog.some((message) => message.startsWith(`${routineBuilder.name} matou`)), "obra não registra falta no log");
+}
 }
 
 // Pedreiro como profissão formal (v0.39.0, Fase 3): 3 reformas concluídas sem
@@ -1872,10 +1740,11 @@ function terrainSummaryForSeedSafe(seed: number) {
   formalBuilder.educationLevel = "concluido";
   formalBuilder.higherTrack = "nenhum";
   formalBuilder.higherDays = 0;
-  const formalFoundry = formalWorld.factories.find((factory) => factory.id === "fundicao")!;
-  const formalComponents = formalWorld.factories.find((factory) => factory.id === "componentes")!;
-  formalFoundry.inventory.metal = 100;
-  formalComponents.inventory.components = 100;
+  // Fundição e Componentes não existem no kit (Fase D): injetadas no fixture.
+  const formalTemplate = formalWorld.factories[0];
+  const formalFoundry = { ...formalTemplate, id: "fundicao", name: "Fundição", inventory: { ...formalTemplate.inventory, metal: 100 } };
+  const formalComponents = { ...formalTemplate, id: "componentes", name: "Componentes", inventory: { ...formalTemplate.inventory, components: 100 } };
+  formalWorld.factories.push(formalFoundry, formalComponents);
   formalHouse.condition = 34.5;
   const formalLog: string[] = [];
   advanceHousing(formalWorld, (message) => formalLog.push(message));
@@ -1889,33 +1758,10 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.equal(formalBuilder.wagePerHour, 12, "salário ajustado 10 → 12 (×1,2)");
   assert.ok(formalLog.some((message) => message.includes("virou pedreiro(a) formal")), "formalização registrada no log");
 
-  // Migração v29→v30: quem já tem 3+ reformas sem diploma formaliza; com
-  // diploma mantém a profissão; "pedreiro" guardado é preservado.
-  const legacyV29 = createWorld(4346);
+  // Migração v29 (Fase A): save antigo não migra — migrateWorld retorna null.
+  const legacyV29 = createWorld(4242);
   (legacyV29 as { version: number }).version = 29;
-  const migBuilder = legacyV29.residents[0];
-  migBuilder.profession = "ajudante";
-  migBuilder.builderRenovations = 3;
-  migBuilder.higherTrack = "nenhum";
-  migBuilder.higherDays = 0;
-  migBuilder.educationLevel = "concluido";
-  const migTech = legacyV29.residents[1];
-  migTech.profession = "tecnico";
-  migTech.builderRenovations = 5;
-  migTech.higherTrack = "tecnico";
-  migTech.higherDays = TECNICO_COMPLETION_DAYS;
-  const migJunior = legacyV29.residents[2];
-  migJunior.profession = "operador";
-  migJunior.builderRenovations = 2;
-  migJunior.higherTrack = "nenhum";
-  migJunior.higherDays = 0;
-  const migratedV30 = migrateWorld(JSON.parse(JSON.stringify(legacyV29)));
-  assert.ok(migratedV30, "save v29 migra para v30");
-  assert.equal(migratedV30.version, 44);
-  assert.equal(migratedV30.residents[0].profession, "pedreiro", "3 reformas formalizam na migração");
-  assert.equal(migratedV30.residents[1].profession, "tecnico", "diploma mantém precedência na migração");
-  assert.equal(migratedV30.residents[2].profession, "operador", "2 reformas não formalizam");
-  assert.equal(migratedV30.residents[0].builderRenovations, 3, "contador preservado");
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV29))), null, "save v29 não migra");
 }
 
 // Aluguel mensal das moradias (v0.22.0, Fase 3): regras puras por faixa de
@@ -1934,28 +1780,10 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.equal(freshRecord.lastRentDay, 12);
   assert.equal(freshRecord.rentPaidTotal, 0);
 
-  // Migração v15→v16: casas ganham o controle de aluguel zerado; save já na
-  // v16 mantém atraso, última cobrança e total pago que guardou.
-  const legacyV15 = createWorld(4343);
+  // Migração v15 (Fase A): save antigo não migra — migrateWorld retorna null.
+  const legacyV15 = createWorld(4242);
   (legacyV15 as { version: number }).version = 15;
-  for (const house of legacyV15.houses) {
-    delete (house as Partial<typeof house>).rentArrears;
-    delete (house as Partial<typeof house>).lastRentDay;
-    delete (house as Partial<typeof house>).rentPaidTotal;
-  }
-  const migratedV16 = migrateWorld(JSON.parse(JSON.stringify(legacyV15)));
-  assert.ok(migratedV16, "save v15 migra para v16");
-  assert.equal(migratedV16.version, 44);
-  assert.equal(migratedV16.residents.length, legacyV15.residents.length, "ninguém some na migração v16");
-  assert.ok(migratedV16.houses.every((house) => house.rentArrears === 0 && house.rentPaidTotal === 0 && house.lastRentDay === migratedV16.day));
-  migratedV16.houses[0].rentArrears = 175;
-  migratedV16.houses[0].lastRentDay = 40;
-  migratedV16.houses[0].rentPaidTotal = 900;
-  const remigratedV16 = migrateWorld(JSON.parse(JSON.stringify(migratedV16)));
-  assert.ok(remigratedV16);
-  assert.equal(remigratedV16.houses[0].rentArrears, 175, "atraso guardado é preservado na remigração");
-  assert.equal(remigratedV16.houses[0].lastRentDay, 40);
-  assert.equal(remigratedV16.houses[0].rentPaidTotal, 900);
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV15))), null, "save v15 não migra");
 
   // Cobrança no dia 1º (dia 32 = 1º de fevereiro): 2 adultos dividem o
   // aluguel da casa regular (R$ 300 → R$ 150 cada), sem cobrar duas vezes.
@@ -2026,26 +1854,10 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.equal(fresh.boughtDay, 0);
   assert.equal(fresh.purchaseTotal, 0);
 
-  // Migração v16→v17: save antigo segue alugado, sem apagar ninguém; save
-  // já na v17 mantém dono, dia e preço guardados.
-  const legacyV16 = createWorld(3131);
+  // Migração v16 (Fase A): save antigo não migra — migrateWorld retorna null.
+  const legacyV16 = createWorld(4242);
   (legacyV16 as { version: number }).version = 16;
-  for (const house of legacyV16.houses) delete (house as Partial<typeof house>).ownerId;
-  const migratedV17 = migrateWorld(JSON.parse(JSON.stringify(legacyV16)));
-  assert.ok(migratedV17, "save v16 migra para v17");
-  assert.equal(migratedV17.version, 44, "migração leva o save à versão atual");
-  assert.equal(migratedV17.residents.length, legacyV16.residents.length, "ninguém some na migração v17");
-  assert.ok(migratedV17.houses.every((house) => house.ownerId === null && house.boughtDay === 0 && house.purchaseTotal === 0), "save antigo segue alugado");
-  const donor = migratedV17.residents.find((resident) => resident.ageYears >= 18);
-  assert.ok(donor, "mundo migrado tem adulto");
-  migratedV17.houses[0].ownerId = donor.id;
-  migratedV17.houses[0].boughtDay = 44;
-  migratedV17.houses[0].purchaseTotal = 9000;
-  const remigratedV17 = migrateWorld(JSON.parse(JSON.stringify(migratedV17)));
-  assert.ok(remigratedV17);
-  assert.equal(remigratedV17.houses[0].ownerId, donor.id, "posse guardada é preservada na remigração");
-  assert.equal(remigratedV17.houses[0].boughtDay, 44);
-  assert.equal(remigratedV17.houses[0].purchaseTotal, 9000);
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV16))), null, "save v16 não migra");
 
   // Compra: adulto morador mais rico, sem atraso, paga o preço exato e a
   // casa fica isenta de aluguel no dia 1º seguinte.
@@ -2148,43 +1960,10 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.equal(missedInstallmentsFor(990, 330), 3, "três parcelas em atraso");
   assert.equal(missedInstallmentsFor(0, 330), 0, "sem atraso, nenhuma parcela");
 
-  // Migração v27→v28: save antigo segue sem financiamento; casa financiada
-  // guardada mantém total, parcelas, valor da parcela, dia e atraso.
+  // Migração v27 (Fase A): save antigo não migra — migrateWorld retorna null.
   const legacyV27 = createWorld(4242);
   (legacyV27 as { version: number }).version = 27;
-  for (const house of legacyV27.houses) {
-    delete (house as Partial<typeof house>).financedTotal;
-    delete (house as Partial<typeof house>).installmentsLeft;
-    delete (house as Partial<typeof house>).monthlyInstallment;
-    delete (house as Partial<typeof house>).financedDay;
-    delete (house as Partial<typeof house>).financingArrears;
-  }
-  const migratedV28 = migrateWorld(JSON.parse(JSON.stringify(legacyV27)));
-  assert.ok(migratedV28, "save v27 migra para v28");
-  assert.equal(migratedV28.version, 44);
-  assert.ok(migratedV28.houses.every((house) => house.financedTotal === 0 && house.installmentsLeft === 0 && house.monthlyInstallment === 0 && house.financedDay === 0 && house.financingArrears === 0), "save antigo segue sem financiamento");
-  assert.equal(migratedV28.residents.length, legacyV27.residents.length, "ninguém some na migração v28");
-  const donor = migratedV28.residents.find((resident) => resident.ageYears >= 18);
-  assert.ok(donor, "mundo migrado tem adulto");
-  const financedHouse = migratedV28.houses[0];
-  financedHouse.ownerId = donor.id;
-  financedHouse.boughtDay = 90;
-  financedHouse.purchaseTotal = 9000;
-  financedHouse.financedTotal = 3960;
-  financedHouse.installmentsLeft = 12;
-  financedHouse.monthlyInstallment = 330;
-  financedHouse.financedDay = 90;
-  financedHouse.financingArrears = 0;
-  const remigratedV28 = migrateWorld(JSON.parse(JSON.stringify(migratedV28)));
-  assert.ok(remigratedV28);
-  const kept = remigratedV28.houses[0];
-  assert.equal(kept.ownerId, donor.id, "financiamento guardado é preservado na remigração");
-  assert.equal(kept.financedTotal, 3960);
-  assert.equal(kept.installmentsLeft, 12);
-  assert.equal(kept.monthlyInstallment, 330);
-  assert.equal(kept.financedDay, 90);
-  assert.equal(isHouseFinanced(kept), true, "casa com parcelas é financiada");
-  assert.equal(isHouseFinanced({ ...kept, installmentsLeft: 0 }), false, "casa quitada não é financiada");
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV27))), null, "save v27 não migra");
 
   // Compra financiada: com a entrada (mas sem o valor à vista), o morador
   // mais rico vira dono na hora e assume as 24 parcelas.
@@ -2292,6 +2071,9 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.ok(heirOwner, "mundo de herança tem adulto");
   const heir = heirWorld.residents.find((resident) => resident.id !== heirOwner.id);
   assert.ok(heir, "existe segundo morador");
+  // Os outros adultos da casa têm dinheiro do kit: zerado para o herdeiro
+  // (R$ 10) ser o morador adulto mais rico da casa sem ambiguidade.
+  for (const resident of heirWorld.residents) resident.money = 0;
   heir.ageYears = 35;
   heir.money = 10;
   heir.homeId = heirHouse.id;
@@ -2343,31 +2125,10 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.equal(canBuyAfterSale(100, 465), true, "365 dias depois pode comprar de novo");
   assert.equal(SALE_REBUY_COOLDOWN_DAYS, 365, "carência de recompra é 1 ano");
 
-  // Migração v28→v29: save antigo segue sem venda registrada; venda
-  // guardada é preservada na remigração, sem apagar ninguém.
+  // Migração v28 (Fase A): save antigo não migra — migrateWorld retorna null.
   const legacyV28 = createWorld(4242);
   (legacyV28 as { version: number }).version = 28;
-  for (const resident of legacyV28.residents) {
-    delete (resident as Partial<typeof resident>).housesSold;
-    delete (resident as Partial<typeof resident>).saleTotal;
-    delete (resident as Partial<typeof resident>).lastSaleDay;
-  }
-  const migratedV29 = migrateWorld(JSON.parse(JSON.stringify(legacyV28)));
-  assert.ok(migratedV29, "save v28 migra para v29");
-  assert.equal(migratedV29.version, 44);
-  assert.ok(migratedV29.residents.every((resident) => resident.housesSold === 0 && resident.saleTotal === 0 && resident.lastSaleDay === 0), "save antigo segue sem venda registrada");
-  assert.equal(migratedV29.residents.length, legacyV28.residents.length, "ninguém some na migração v29");
-  const seller = migratedV29.residents.find((resident) => resident.ageYears >= 18);
-  assert.ok(seller, "mundo migrado tem adulto");
-  seller.housesSold = 2;
-  seller.saleTotal = 17500;
-  seller.lastSaleDay = 400;
-  const remigratedV29 = migrateWorld(JSON.parse(JSON.stringify(migratedV29)));
-  assert.ok(remigratedV29);
-  const keptSeller = remigratedV29.residents.find((resident) => resident.id === seller.id);
-  assert.equal(keptSeller?.housesSold, 2, "vendas guardadas são preservadas na remigração");
-  assert.equal(keptSeller?.saleTotal, 17500);
-  assert.equal(keptSeller?.lastSaleDay, 400);
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV28))), null, "save v28 não migra");
 
   // Primeiro dia de rolagem para o par dono-casa a partir de um dia mínimo.
   const saleDayFor = (ownerId: string, houseId: string, fromDay: number) => {
@@ -2510,9 +2271,9 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.equal(rebuyHouse.ownerId, rebuyOwner.id, "365 dias depois o ex-dono pode comprar de novo");
 }
 
-// Casas novas por construção (v0.24.0, Fase 3): custo pelo terreno, migração
-// v17→v18 preservando casa construída, construção quando tudo enche, cooldown
-// entre obras e fim dos lotes.
+// Casas novas por construção (Fase A): regras puras de custo/progresso, migração
+// v17→v18 rejeitada e advanceConstruction como no-op — a fila fixa não existe
+// mais; a construção por demanda chega na Fase D.
 {
   assert.equal(constructionCostFor(1), HOUSE_CONSTRUCTION_BASE, "planície custa a base");
   assert.equal(constructionCostFor(1.5), Math.round(HOUSE_CONSTRUCTION_BASE * 1.5));
@@ -2523,29 +2284,22 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.equal(built.builtDay, 40);
   assert.equal(built.constructionCost, 6300);
   assert.equal(built.ownerId, null, "casa construída nasce alugada");
-  assert.ok(cityLayout.futureHouseLots.length >= 4, "há lotes futuros no layout");
-  for (const lot of cityLayout.futureHouseLots) {
-    assert.equal(houseLotById(lot.id)?.id, lot.id, `lote ${lot.id} resolve pela casa`);
-    assert.ok(!isPositionBlocked(houseDoor(lot).x, houseDoor(lot).z), `porta do lote ${lot.id} é alcançável`);
+  assert.equal(cityLayout.houses.length, 7, "kit tem 7 casas, sem lotes futuros no layout");
+  // Fase D: lotes vazios viram casas por demanda e quarteirões novos abrem
+  // quando a reserva acaba — o total só cresce com as obras de testes
+  // anteriores neste processo; o kit estático não muda.
+  assert.ok(allHouseLots().length + emptyLots().length >= 13, "nunca menos que os 13 lotes do kit");
+  assert.ok(cityLayout.houses.every((house) => lotById(house.id) !== undefined), "lotes do kit continuam resolvendo");
+  for (const lot of emptyLots()) {
+    assert.equal(lotById(lot.id)?.id, lot.id, `lote vazio ${lot.id} resolve`);
+    const door = doorForLot(lot);
+    assert.ok(!isPositionBlocked(door.x, door.z), `porta do lote vazio ${lot.id} é alcançável`);
   }
-  assert.equal(allHouseLots().length, cityLayout.houses.length + cityLayout.futureHouseLots.length + cityLayout.apartmentBuildings.length + villageUnits().length + condominiumUnits().length);
 
-  // Migração v17→v18: casa original sem builtDay segue 0; casa construída
-  // guardada no save é preservada (ordem dos lotes), ninguém some.
+  // Migração v17 (Fase A): save antigo não migra — migrateWorld retorna null.
   const legacyV17 = createWorld(4242);
   (legacyV17 as { version: number }).version = 17;
-  for (const house of legacyV17.houses) delete (house as Partial<typeof house>).builtDay;
-  for (const house of legacyV17.houses) delete (house as Partial<typeof house>).constructionCost;
-  legacyV17.houses.push(createBuiltHouseRecord("casa-7", 33, 6100));
-  const migratedV18 = migrateWorld(JSON.parse(JSON.stringify(legacyV17)));
-  assert.ok(migratedV18, "save v17 migra para v18");
-  assert.equal(migratedV18.version, 44);
-  assert.equal(migratedV18.residents.length, legacyV17.residents.length, "ninguém some na migração v18");
-  assert.ok(migratedV18.houses.slice(0, 6).every((house) => house.builtDay === 0 && house.constructionCost === 0), "casas originais seguem sem obra registrada");
-  const keptBuilt = migratedV18.houses.find((house) => house.id === "casa-7");
-  assert.ok(keptBuilt, "casa construída guardada é preservada na migração");
-  assert.equal(keptBuilt.builtDay, 33);
-  assert.equal(keptBuilt.constructionCost, 6100);
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV17))), null, "save v17 não migra");
 
   // Obra por etapas (v0.27.0): regras puras de progresso e prontidão.
   assert.equal(constructionProgressFor(10, 10), 0, "dia do início: fundação");
@@ -2558,33 +2312,17 @@ function terrainSummaryForSeedSafe(seed: number) {
   assert.equal(isHouseBuilt(createUnderConstructionHouseRecord("casa-9", 5, 6000)), false, "canteiro não é pronto");
   assert.equal(built.constructionProgress, 100, "casa construída (legado) segue pronta");
 
-  // Migração v18→v19: save antigo ganha obra pronta (100); obra em andamento
-  // guardada no save é preservada com início e progresso.
-  const legacyV18 = createWorld(31337);
+  // Migração v18 (Fase A): save antigo não migra — migrateWorld retorna null.
+  const legacyV18 = createWorld(4242);
   (legacyV18 as { version: number }).version = 18;
-  for (const house of legacyV18.houses) {
-    delete (house as Partial<typeof house>).constructionStartedDay;
-    delete (house as Partial<typeof house>).constructionProgress;
-  }
-  legacyV18.houses.push(createUnderConstructionHouseRecord("casa-8", 50, 6200));
-  const migratedV19 = migrateWorld(JSON.parse(JSON.stringify(legacyV18)));
-  assert.ok(migratedV19, "save v18 migra para v19");
-  assert.equal(migratedV19.version, 44);
-  assert.ok(migratedV19.houses.slice(0, 6).every((house) => house.constructionProgress === 100 && house.constructionStartedDay === 0), "casas antigas seguem prontas após a migração v19");
-  const keptSite = migratedV19.houses.find((house) => house.id === "casa-8");
-  assert.ok(keptSite, "obra em andamento guardada é preservada na migração");
-  assert.equal(keptSite.constructionStartedDay, 50);
-  assert.equal(keptSite.constructionProgress, 0);
-  assert.equal(keptSite.builtDay, 0);
-  assert.equal(keptSite.constructionCost, 6200);
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV18))), null, "save v18 não migra");
 
-  // Construção: com vaga em qualquer casa, nada é construído.
+  // Construção (Fase A): advanceConstruction é no-op — nem com todas as casas
+  // cheias (5 moradores cada) nada é construído. A construção por demanda é Fase D.
   const buildWorld = createWorld(777);
   const buildLog: string[] = [];
   assert.equal(advanceConstruction(buildWorld, (m) => buildLog.push(m)), null, "com vaga não constrói");
-  assert.equal(buildWorld.houses.length, 6);
-
-  // Enche todas as casas (5 moradores vivos cada): constrói o próximo lote.
+  assert.equal(buildWorld.houses.length, 7, "kit tem 7 casas");
   const fillHouses = (target: typeof buildWorld) => {
     const template = target.residents[0];
     let seq = 0;
@@ -2597,50 +2335,21 @@ function terrainSummaryForSeedSafe(seed: number) {
     }
   };
   fillHouses(buildWorld);
-  const startDay = buildWorld.day;
-  const firstStarted = advanceConstruction(buildWorld, (m) => buildLog.push(m));
-  assert.ok(firstStarted, "tudo cheio abre a obra da próxima casa");
-  assert.equal(firstStarted.id, cityLayout.futureHouseLots[0].id, "constrói o primeiro lote da fila");
-  assert.equal(firstStarted.constructionStartedDay, startDay, "obra por etapas: começa hoje");
-  assert.equal(firstStarted.constructionProgress, 0, "obra começa na fundação");
-  assert.equal(firstStarted.builtDay, 0, "em obra ainda não é casa pronta");
-  assert.equal(firstStarted.condition, 100);
-  assert.ok(firstStarted.constructionCost >= HOUSE_CONSTRUCTION_BASE, "obra registrada com custo do terreno");
-  assert.ok(buildLog.some((m) => m.includes("começou a construir")), "início da obra é registrado em evento");
-  assert.equal(isHouseBuilt(firstStarted), false, "canteiro não é morável");
-
-  // Enquanto a obra anda, nada de segunda obra; o progresso deriva dos dias.
-  assert.equal(advanceConstruction(buildWorld, (m) => buildLog.push(m)), null, "obra em andamento segura a próxima");
-  buildWorld.day = startDay + 5;
-  assert.equal(advanceConstruction(buildWorld, (m) => buildLog.push(m)), null, "meio da obra ainda não entrega");
-  assert.equal(firstStarted.constructionProgress, 50, "5 dias de 10 = meio da obra");
-  buildWorld.day = startDay + CONSTRUCTION_DURATION_DAYS;
-  const firstBuilt = advanceConstruction(buildWorld, (m) => buildLog.push(m));
-  assert.ok(firstBuilt, "completada a duração, a casa fica pronta");
-  assert.equal(firstBuilt.id, firstStarted.id);
-  assert.equal(firstBuilt.builtDay, buildWorld.day, "builtDay é o dia da entrega");
-  assert.equal(firstBuilt.constructionProgress, 100);
-  assert.equal(firstBuilt.condition, 100, "casa entregue nasce como nova");
-  assert.ok(buildLog.some((m) => m.includes("terminou")), "entrega da obra é registrada em evento");
-
-  // A casa nova tem vaga: segunda chamada no mesmo dia não abre outra obra.
-  assert.equal(advanceConstruction(buildWorld, (m) => buildLog.push(m)), null, "casa nova com vaga segura a próxima obra");
-
-  // Encheu de novo no mesmo dia: cooldown segura; após o intervalo, abre a próxima.
-  fillHouses(buildWorld);
-  assert.equal(advanceConstruction(buildWorld, (m) => buildLog.push(m)), null, "cooldown entre obras é respeitado");
-  buildWorld.day += CONSTRUCTION_COOLDOWN_DAYS;
-  const secondStarted = advanceConstruction(buildWorld, (m) => buildLog.push(m));
-  assert.ok(secondStarted, "passado o cooldown, abre o próximo lote");
-  assert.equal(secondStarted.id, cityLayout.futureHouseLots[1].id);
-  assert.equal(secondStarted.builtDay, 0, "segunda obra também começa em andamento");
+  // Construção por demanda (Fase D, §7.1–7.2): casas cheias com casal
+  // bloqueiam o nascimento — a demanda é registrada, a obra é encomendada
+  // (canteiro criado, sem entrega no mesmo dia) e o log registra.
+  assert.equal(advanceConstruction(buildWorld, (m) => buildLog.push(m)), null, "nada é entregue no dia da encomenda");
+  assert.ok(buildWorld.houses.length > 7, "casas novas entram como canteiro na Fase D");
+  assert.ok(buildWorld.growth.demands.some((d) => d.kind === "moradia" && d.status === "em-obra"), "demanda de moradia virou obra");
+  assert.ok(buildWorld.growth.projects.some((p) => p.kind === "casa"), "há obras de casa neste mundo cheio");
+  assert.ok(buildLog.some((m) => m.includes("Obra encomendada")), "encomenda da obra é registrada");
 
   // Canteiro não decai, não cobra aluguel, não se compra e não recebe
   // quem sai da casa dos pais (v0.27.0).
   {
     const siteWorld = createWorld(2468);
     const siteLog: string[] = [];
-    const site = createUnderConstructionHouseRecord("casa-7", siteWorld.day, 6000);
+    const site = createUnderConstructionHouseRecord("casa-9", siteWorld.day, 6000);
     site.condition = 20;
     siteWorld.houses.push(site);
     const richAdult = siteWorld.residents.find((r) => r.alive && r.ageYears >= 18);
@@ -2668,7 +2377,7 @@ function terrainSummaryForSeedSafe(seed: number) {
     );
   }
 
-  // Mundo inicial normal (12 moradores em 6 casas) nunca constrói nos 5 dias
+  // Mundo inicial normal (20 moradores em 7 casas) nunca constrói nos 5 dias
   // de invariantes — a checagem final abaixo cobre esse caminho.
 }
 
@@ -2725,8 +2434,9 @@ console.log(JSON.stringify({
   skippedWork: world.residents.map((resident) => ({ name: resident.name, days: resident.skippedWorkDays })),
 }, null, 2));
 
-// Prédio com andares (v0.28.0, Fase 3): capacidade/custo/duração por andar,
-// migração v19→v20, construção do prédio após os lotes e aluguel/compra escalados.
+// Prédio com andares (Fase A): regras puras de capacidade/custo/duração por
+// andar, migração v19 rejeitada e aluguel/compra escalados com um registro
+// sintético — não há prédio no layout do kit inicial.
 {
   assert.equal(houseFloorsFor(4), 4);
   assert.equal(houseFloorsFor(0), 1, "andar inválido vira casa");
@@ -2742,68 +2452,30 @@ console.log(JSON.stringify({
   assert.equal(purchasePriceFor(50, 4), HOUSE_PURCHASE_BASE * 4);
   assert.equal(constructionProgressFor(10, 20, 25), 40, "progresso respeita a duração maior do prédio");
 
-  const buildingLot = cityLayout.apartmentBuildings[0];
-  assert.ok(buildingLot.floors >= 2, "há prédio com andares no layout");
-  assert.equal(houseLotById(buildingLot.id)?.id, buildingLot.id, "prédio resolve pela casa");
-  assert.ok(!isPositionBlocked(homeDoor(buildingLot).x, homeDoor(buildingLot).z), "porta do prédio é alcançável");
-
-  // Migração v19→v20: casas antigas ganham 1 andar; prédio guardado é preservado.
-  const legacyV19 = createWorld(60606);
+  // Migração v19 (Fase A): save antigo não migra — migrateWorld retorna null.
+  const legacyV19 = createWorld(4242);
   (legacyV19 as { version: number }).version = 19;
-  for (const house of legacyV19.houses) delete (house as Partial<typeof house>).floors;
-  legacyV19.houses.push(createUnderConstructionHouseRecord(buildingLot.id, 50, 34000, buildingLot.floors));
-  const migratedV20 = migrateWorld(JSON.parse(JSON.stringify(legacyV19)));
-  assert.ok(migratedV20, "save v19 migra para v20");
-  assert.equal(migratedV20.version, 44);
-  assert.ok(migratedV20.houses.slice(0, 6).every((house) => house.floors === 1), "casas antigas seguem com 1 andar");
-  const keptBuilding = migratedV20.houses.find((house) => house.id === buildingLot.id);
-  assert.ok(keptBuilding, "prédio em obra guardado é preservado na migração");
-  assert.equal(keptBuilding.floors, buildingLot.floors);
-  assert.equal(keptBuilding.constructionProgress, 0);
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV19))), null, "save v19 não migra");
 
-  // Construção: casas e lotes cheios (cooldown passado) sobem o prédio da fila.
+  // Construção por demanda (Fase D): casas cheias com casal bloqueiam o
+  // nascimento — a demanda vira obra (canteiro), sem prédio no mesmo dia.
   const towerWorld = createWorld(777);
   const towerLog: string[] = [];
-  for (const lot of cityLayout.futureHouseLots) {
-    towerWorld.houses.push(createBuiltHouseRecord(lot.id, 1, 6000));
-  }
-  const fillToCapacity = (target: typeof towerWorld) => {
-    const template = target.residents[0];
-    let seq = 0;
-    for (const house of target.houses) {
-      if ((house.constructionProgress ?? 100) < 100) continue;
-      const capacity = houseCapacityFor(house);
-      const current = target.residents.filter((r) => r.alive && r.homeId === house.id).length;
-      for (let i = current; i < capacity; i += 1) {
-        seq += 1;
-        target.residents.push({ ...template, id: `tower-filler-${house.id}-${seq}`, alive: true, homeId: house.id });
-      }
+  for (const house of towerWorld.houses) {
+    const template = towerWorld.residents[0];
+    const current = towerWorld.residents.filter((r) => r.alive && r.homeId === house.id).length;
+    for (let i = current; i < 5; i += 1) {
+      towerWorld.residents.push({ ...template, id: `tower-filler-${house.id}-${i}`, alive: true, homeId: house.id });
     }
-  };
-  fillToCapacity(towerWorld);
-  towerWorld.day = 200; // cooldown de 60 dias desde a última obra (dia 1) já passou
-  const towerStarted = advanceConstruction(towerWorld, (m) => towerLog.push(m));
-  assert.ok(towerStarted, "tudo cheio sobe o prédio da fila");
-  assert.equal(towerStarted.id, buildingLot.id);
-  assert.equal(towerStarted.floors, buildingLot.floors);
-  assert.equal(towerStarted.constructionProgress, 0, "obra do prédio começa na fundação");
-  assert.ok(towerStarted.constructionCost >= 20000, "obra do prédio custa por andar e altura");
-  assert.ok(towerLog.some((m) => m.includes("andares")), "início da obra do prédio é registrado");
-  towerWorld.day += CONSTRUCTION_DURATION_DAYS; // dia +10: casa estaria pronta, prédio não
-  assert.equal(advanceConstruction(towerWorld, (m) => towerLog.push(m)), null, "prédio leva mais que uma casa");
-  assert.ok(towerStarted.constructionProgress < 100);
-  towerWorld.day += constructionDurationForFloors(buildingLot.floors) - CONSTRUCTION_DURATION_DAYS;
-  const towerBuilt = advanceConstruction(towerWorld, (m) => towerLog.push(m));
-  assert.ok(towerBuilt, "prédio fica pronto na própria duração");
-  assert.equal(towerBuilt.id, buildingLot.id);
-  assert.equal(towerBuilt.builtDay, towerWorld.day);
-  fillToCapacity(towerWorld);
-  assert.equal(advanceConstruction(towerWorld, (m) => towerLog.push(m)), null, "cooldown de 60 dias segura a próxima obra (a fila continua)");
+  }
+  assert.equal(advanceConstruction(towerWorld, (m) => towerLog.push(m)), null, "nada é entregue no dia da encomenda");
+  assert.ok(towerWorld.houses.length > 7, "casas novas entram como canteiro na Fase D");
+  assert.ok(towerWorld.growth.demands.some((d) => d.kind === "moradia" && d.status === "em-obra"), "demanda de moradia virou obra");
 
   // Aluguel do prédio: soma dos andares, dividida pelos adultos moradores.
   const towerRentWorld = createWorld(888);
-  const towerRent = createBuiltHouseRecord(buildingLot.id, 10, 34000);
-  towerRent.floors = buildingLot.floors;
+  const towerRent = createBuiltHouseRecord("predio-teste", 10, 34000);
+  towerRent.floors = 4;
   towerRent.condition = 50;
   towerRent.lastRentDay = 1;
   towerRentWorld.houses.push(towerRent);
@@ -2819,13 +2491,13 @@ console.log(JSON.stringify({
     adult.money = 5000;
   }
   advanceRent(towerRentWorld, () => {});
-  assert.equal(towerRent.rentPaidTotal, RENT_BASE_PER_MONTH * buildingLot.floors, "prédio paga o aluguel de todos os andares");
-  assert.ok(towerAdults.every((adult) => adult.money === 5000 - (RENT_BASE_PER_MONTH * buildingLot.floors) / 2), "adultos dividem o aluguel do prédio");
+  assert.equal(towerRent.rentPaidTotal, RENT_BASE_PER_MONTH * 4, "prédio paga o aluguel de todos os andares");
+  assert.ok(towerAdults.every((adult) => adult.money === 5000 - (RENT_BASE_PER_MONTH * 4) / 2), "adultos dividem o aluguel do prédio");
 
   // Compra do prédio: preço soma os andares; o morador mais rico quita.
   const towerBuyWorld = createWorld(999);
-  const towerBuy = createBuiltHouseRecord(buildingLot.id, 10, 34000);
-  towerBuy.floors = buildingLot.floors;
+  const towerBuy = createBuiltHouseRecord("predio-teste", 10, 34000);
+  towerBuy.floors = 4;
   towerBuy.condition = 50;
   towerBuyWorld.houses.push(towerBuy);
   const towerBuyer = towerBuyWorld.residents.find((r) => r.ageYears >= 18);
@@ -2836,9 +2508,7 @@ console.log(JSON.stringify({
     resident.homeId = towerBuy.id;
   }
   towerBuyer.ageYears = 40;
-  const towerLot = houseLotById(buildingLot.id);
-  const towerMultiplier = towerLot ? terrainAt(generateTerrain(999), towerLot.x, towerLot.z).buildCostMultiplier : 1;
-  const towerPrice = houseValueFor(50, buildingLot.floors, towerMultiplier);
+  const towerPrice = houseValueFor(50, 4, 1);
   towerBuyer.money = towerPrice;
   advancePurchases(towerBuyWorld, () => {});
   assert.equal(towerBuy.ownerId, towerBuyer.id, "morador mais rico compra o prédio inteiro");
@@ -2846,9 +2516,9 @@ console.log(JSON.stringify({
   assert.equal(towerBuyer.money, 0, "preço do prédio sai do bolso do comprador");
 }
 
-// Vila / conjunto residencial (v0.29.0, Fase 3): tipo de moradia, capacidade
-// pequena, custo e obra da vila, migração v20→v21, construção do conjunto
-// como um projeto único depois do prédio e portas alcançáveis.
+// Vila / conjunto residencial (Fase A): regras puras de tipo, capacidade,
+// custo e duração da vila, migração v20 rejeitada e capacidade na mudança —
+// não há vila no layout do kit inicial (vilas nascem por demanda, Fase D).
 {
   // Regras puras: tipo derivado do id, capacidade, custo e duração da vila.
   assert.equal(houseKindForId("vila-1a"), "village");
@@ -2866,118 +2536,40 @@ console.log(JSON.stringify({
   assert.equal(constructionCostFor(1, 1, "village"), Math.round(HOUSE_CONSTRUCTION_BASE * VILLAGE_CONSTRUCTION_COST_FACTOR));
   assert.equal(constructionCostFor(1, 1, "village"), 3600, "casinha de vila custa 60% da base");
   assert.equal(constructionCostFor(1, 4, "apartment"), Math.round(HOUSE_CONSTRUCTION_BASE * 4 * 1.45), "prédio mantém o custo por andar + altura");
-  assert.equal(houseLabelFor("vila-1a"), "vila 1a");
-  assert.equal(houseLabelFor("predio-1"), "prédio 1");
+  // Modelo final: só há casas numeradas — o rótulo é o número da casa;
+  // ids legados (vila/prédio/condomínio) passam intactos.
+  assert.equal(houseLabelFor("casa-1"), "1");
+  assert.equal(houseLabelFor("vila-1a"), "vila-1a");
+  assert.equal(houseLabelFor("predio-1"), "predio-1");
 
-  // Layout: a vila existe, as unidades resolvem e os footprints não se sobrepõem.
-  const village = cityLayout.villages[0];
-  assert.ok(village, "há uma vila no layout");
-  assert.equal(village.name, "Vila das Acácias");
-  assert.equal(village.units.length, 3, "vila tem 3 casinhas ao redor do pátio");
-  assert.equal(villageForUnitId("vila-1b")?.id, village.id, "casinha pertence à vila");
-  assert.equal(villageForUnitId("casa-1"), undefined, "casa solta não pertence a vila");
-  assert.equal(villageUnits().length, 9, "9 casinhas de vila no total (3 vilas de 3)");
-  assert.equal(allHouseLots().length, cityLayout.houses.length + cityLayout.futureHouseLots.length + cityLayout.apartmentBuildings.length + villageUnits().length + condominiumUnits().length);
-  for (const unit of village.units) {
-    assert.equal(houseLotById(unit.id)?.id, unit.id, "casinha resolve pela posição");
-    assert.ok(!isPositionBlocked(homeDoor(unit).x, homeDoor(unit).z), "porta da casinha é alcançável");
-  }
-  const footprints = buildingFootprints();
-  const villagePrints = footprints.filter((print) => village.units.some((unit) => unit.id === print.id));
-  assert.equal(villagePrints.length, 3, "3 footprints de casinha no pathfinding");
-  for (const villagePrint of villagePrints) {
-    for (const other of footprints) {
-      if (other.id === villagePrint.id) continue;
-      const overlapX = Math.abs(villagePrint.x - other.x) < villagePrint.halfWidth + other.halfWidth;
-      const overlapZ = Math.abs(villagePrint.z - other.z) < villagePrint.halfDepth + other.halfDepth;
-      assert.ok(!(overlapX && overlapZ), `footprint da ${villagePrint.id} não sobrepõe ${other.id}`);
-    }
-  }
-  // Pátio comum livre: o centro do pátio não está dentro de nenhum footprint.
-  assert.ok(!isPositionBlocked(village.x, village.z + 0.2), "pátio da vila é livre para circular");
-  // Portas da vila alcançam trabalho e escola pelo pathfinding (mesmo padrão
-  // dos testes v0.13.0: rota existe, termina na porta exata e fora de prédio).
-  for (const unit of village.units) {
-    const toFactory = findPath(homeDoor(unit), factoryDoor(cityLayout.factories[0]));
-    assert.ok(toFactory.length > 0, "casinha da vila alcança a fábrica");
-    assert.deepEqual(toFactory[toFactory.length - 1], factoryDoor(cityLayout.factories[0]), "rota da casinha termina na porta da fábrica");
-    assert.ok(toFactory.every((point) => !isPositionBlocked(point.x, point.z)), "nenhum ponto da rota entra em prédio");
-    const toSchool = findPath(homeDoor(unit), schoolDoor());
-    assert.ok(toSchool.length > 0, "casinha da vila alcança a escola");
-    assert.deepEqual(toSchool[toSchool.length - 1], schoolDoor(), "rota da casinha termina na porta da escola");
-  }
+  // Layout (Fase A): nenhuma vila no kit — nenhum lote é casinha de vila.
+  assert.ok(allHouseLots().every((lot) => !lot.id.startsWith("vila-")), "kit não tem casinhas de vila");
 
-  // Migração v20→v21: casas antigas ganham o tipo derivado do id; casinha
-  // de vila guardada em obra é preservada com o tipo certo.
-  const legacyV20 = createWorld(60607);
+  // Migração v20 (Fase A): save antigo não migra — migrateWorld retorna null.
+  const legacyV20 = createWorld(4242);
   (legacyV20 as { version: number }).version = 20;
-  for (const house of legacyV20.houses) delete (house as Partial<typeof house>).kind;
-  const vilaRecord = createUnderConstructionHouseRecord("vila-1a", 50, 3600, 1, "village");
-  delete (vilaRecord as Partial<typeof vilaRecord>).kind;
-  legacyV20.houses.push(vilaRecord);
-  const migratedV21 = migrateWorld(JSON.parse(JSON.stringify(legacyV20)));
-  assert.ok(migratedV21, "save v20 migra para v21");
-  assert.equal(migratedV21.version, 44);
-  assert.ok(migratedV21.houses.slice(0, 6).every((house) => house.kind === "house"), "casas antigas seguem casas");
-  const keptVila = migratedV21.houses.find((house) => house.id === "vila-1a");
-  assert.ok(keptVila, "casinha de vila em obra guardada é preservada na migração");
-  assert.equal(keptVila.kind, "village", "tipo da casinha deriva do id no save antigo");
-  assert.equal(keptVila.constructionProgress, 0);
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV20))), null, "save v20 não migra");
 
-  // Construção: casas, lotes e prédio cheios (cooldown passado) constroem a
-  // vila como um projeto único; as 3 casinhas terminam juntas no dia 8.
+  // Construção (Fase A): advanceConstruction é no-op — vila não nasce.
   const vilaWorld = createWorld(7777);
   const vilaLog: string[] = [];
-  for (const lot of cityLayout.futureHouseLots) {
-    vilaWorld.houses.push(createBuiltHouseRecord(lot.id, 1, 6000));
-  }
-  const vilaTower = createBuiltHouseRecord(cityLayout.apartmentBuildings[0].id, 1, 34000);
-  vilaTower.floors = cityLayout.apartmentBuildings[0].floors;
-  vilaWorld.houses.push(vilaTower);
-  const fillToCapacity = (target: typeof vilaWorld) => {
-    const template = target.residents[0];
-    let seq = 0;
-    for (const house of target.houses) {
-      if ((house.constructionProgress ?? 100) < 100) continue;
-      const capacity = houseCapacityFor(house);
-      const current = target.residents.filter((r) => r.alive && r.homeId === house.id).length;
-      for (let i = current; i < capacity; i += 1) {
-        seq += 1;
-        target.residents.push({ ...template, id: `vila-filler-${house.id}-${seq}`, alive: true, homeId: house.id });
-      }
-    }
-  };
-  fillToCapacity(vilaWorld);
-  vilaWorld.day = 200; // cooldown de 60 dias desde a última obra (dia 1) já passou
-  const vilaStarted = advanceConstruction(vilaWorld, (m) => vilaLog.push(m));
-  assert.ok(vilaStarted, "tudo cheio constrói a vila da fila");
-  assert.equal(vilaStarted.id, "vila-1a", "vila começa pela primeira casinha");
-  const vilaUnits = vilaWorld.houses.filter((house) => house.id.startsWith("vila-"));
-  assert.equal(vilaUnits.length, 3, "o projeto abre as 3 casinhas de uma vez");
-  assert.ok(vilaUnits.every((house) => house.kind === "village" && house.constructionStartedDay === 200 && house.constructionProgress === 0), "casinhas começam juntas na fundação");
-  assert.ok(vilaLog.some((m) => m.includes("Vila das Acácias")), "início da obra da vila é registrado");
-  assert.ok(vilaLog.some((m) => m.includes("8 dias")), "obra da vila dura 8 dias no registro");
-  vilaWorld.day += 4;
-  assert.equal(advanceConstruction(vilaWorld, () => {}), null, "vila leva 8 dias, não 4");
-  assert.ok(vilaUnits.every((house) => house.constructionProgress === 50), "4 dias de 8 = meio da obra da vila");
-  vilaWorld.day += 4;
-  const vilaBuilt = advanceConstruction(vilaWorld, (m) => vilaLog.push(m));
-  assert.ok(vilaBuilt, "vila fica pronta no dia 8");
-  assert.ok(vilaUnits.every((house) => house.constructionProgress === 100 && house.builtDay === vilaWorld.day), "as 3 casinhas terminam juntas no mesmo dia");
-  fillToCapacity(vilaWorld);
-  assert.equal(advanceConstruction(vilaWorld, () => {}), null, "cooldown de 60 dias segura a próxima obra (a fila continua)");
+  assert.equal(advanceConstruction(vilaWorld, (m) => vilaLog.push(m)), null, "vila não nasce na Fase A");
 
   // Capacidade da vila na mudança: grupo de 4 não cabe na casinha (3);
   // casal (2) cabe e escolhe a casinha menos ocupada.
-  const vilaOnly = vilaWorld.houses.filter((house) => house.id.startsWith("vila-"));
+  const vilaOnly = ["vila-1a", "vila-1b", "vila-1c"].map((id) => {
+    const house = createBuiltHouseRecord(id, 1, 3600);
+    house.kind = "village";
+    return house;
+  });
   const vilaCaps = new Map(vilaOnly.map((house) => [house.id, houseCapacityFor(house)]));
   assert.equal(pickMoveOutHouse(vilaOnly, new Map([["vila-1a", 0]]), "casa-1", 4, vilaCaps), null, "grupo de 4 não cabe na casinha da vila");
   assert.equal(pickMoveOutHouse(vilaOnly, new Map([["vila-1a", 0], ["vila-1b", 1]]), "casa-1", 2, vilaCaps), "vila-1a", "casal cabe na casinha menos ocupada");
 }
 
-// Condomínio com portaria e taxa (v0.30.0, Fase 3): tipo de moradia, capacidade
-// média, custo e obra do conjunto, taxa mensal, migração v21→v22, construção
-// do projeto único depois da vila e portas alcançáveis.
+// Condomínio com portaria e taxa (Fase A): regras puras de tipo, capacidade,
+// custo, duração e taxa, migração v21 rejeitada e taxa mensal com um registro
+// sintético — não há condomínio no layout do kit inicial.
 {
   // Regras puras: tipo derivado do id, capacidade, custo, duração e taxa.
   assert.equal(houseKindForId("cond-1a"), "condominium");
@@ -2996,75 +2588,15 @@ console.log(JSON.stringify({
   assert.equal(condoFeeFor("house"), 0, "casa solta não paga taxa de condomínio");
   assert.equal(condoFeeFor("village"), 0, "casinha de vila não paga taxa de condomínio");
   assert.equal(condoFeeFor("apartment"), 0, "prédio não paga taxa de condomínio");
-  assert.equal(houseLabelFor("cond-1a"), "condomínio 1a");
+  assert.equal(houseLabelFor("cond-1a"), "cond-1a");
 
-  // Layout: o condomínio existe, as unidades resolvem e os footprints não se sobrepõem.
-  const condominium = cityLayout.condominiums[0];
-  assert.ok(condominium, "há um condomínio no layout");
-  assert.equal(condominium.name, "Condomínio dos Ipês");
-  assert.equal(condominium.units.length, 4, "condomínio tem 4 unidades ao redor do pátio");
-  assert.equal(condominiumForUnitId("cond-1b")?.id, condominium.id, "unidade pertence ao condomínio");
-  assert.equal(condominiumForUnitId("casa-1"), undefined, "casa solta não pertence a condomínio");
-  assert.equal(condominiumUnits().length, 12, "12 unidades de condomínio no total (3 condomínios de 4)");
-  assert.equal(allHouseLots().length, cityLayout.houses.length + cityLayout.futureHouseLots.length + cityLayout.apartmentBuildings.length + villageUnits().length + condominiumUnits().length);
-  for (const unit of condominium.units) {
-    assert.equal(houseLotById(unit.id)?.id, unit.id, "unidade resolve pela posição");
-    assert.ok(!isPositionBlocked(homeDoor(unit).x, homeDoor(unit).z), "porta da unidade é alcançável");
-  }
-  const footprints = buildingFootprints();
-  const condoPrints = footprints.filter((print) => condominium.units.some((unit) => unit.id === print.id));
-  assert.equal(condoPrints.length, 4, "4 footprints de unidade no pathfinding");
-  for (const condoPrint of condoPrints) {
-    for (const other of footprints) {
-      if (other.id === condoPrint.id) continue;
-      const overlapX = Math.abs(condoPrint.x - other.x) < condoPrint.halfWidth + other.halfWidth;
-      const overlapZ = Math.abs(condoPrint.z - other.z) < condoPrint.halfDepth + other.halfDepth;
-      assert.ok(!(overlapX && overlapZ), `footprint da ${condoPrint.id} não sobrepõe ${other.id}`);
-    }
-  }
-  // Pátio comum livre: o centro do pátio não está dentro de nenhum footprint.
-  assert.ok(!isPositionBlocked(condominium.x, condominium.z + 0.2), "pátio do condomínio é livre para circular");
-  // Portaria ao sul do pátio fora de qualquer footprint (só visual, mas sem
-  // encostar em prédio nem na Mina).
-  assert.ok(!isPositionBlocked(condominium.x, condominium.z + 3.4), "portaria do condomínio fica em terreno livre");
-  // Terreno dos lotes do condomínio é construível sem custo absurdo (núcleo plano).
-  const condoTerrain = generateTerrain(20261211);
-  for (const unit of condominium.units) {
-    const lotTerrain = terrainAt(condoTerrain, unit.x, unit.z);
-    assert.ok(lotTerrain.buildCostMultiplier < 2, "lote do condomínio não tem custo de obra absurdo");
-  }
-  // Portas do condomínio alcançam trabalho e escola pelo pathfinding (mesmo
-  // padrão dos testes v0.13.0: rota existe, termina na porta exata e fora de prédio).
-  for (const unit of condominium.units) {
-    const toFactory = findPath(homeDoor(unit), factoryDoor(cityLayout.factories[0]));
-    assert.ok(toFactory.length > 0, "unidade do condomínio alcança a fábrica");
-    assert.deepEqual(toFactory[toFactory.length - 1], factoryDoor(cityLayout.factories[0]), "rota da unidade termina na porta da fábrica");
-    assert.ok(toFactory.every((point) => !isPositionBlocked(point.x, point.z)), "nenhum ponto da rota entra em prédio");
-    const toSchool = findPath(homeDoor(unit), schoolDoor());
-    assert.ok(toSchool.length > 0, "unidade do condomínio alcança a escola");
-    assert.deepEqual(toSchool[toSchool.length - 1], schoolDoor(), "rota da unidade termina na porta da escola");
-  }
+  // Layout (Fase A): nenhum condomínio no kit — nenhum lote é unidade de condomínio.
+  assert.ok(allHouseLots().every((lot) => !lot.id.startsWith("cond-")), "kit não tem unidades de condomínio");
 
-  // Migração v21→v22: casas antigas ganham os campos da taxa zerados; unidade
-  // de condomínio guardada em obra é preservada com o tipo certo.
-  const legacyV21 = createWorld(60607);
+  // Migração v21 (Fase A): save antigo não migra — migrateWorld retorna null.
+  const legacyV21 = createWorld(4242);
   (legacyV21 as { version: number }).version = 21;
-  for (const house of legacyV21.houses) {
-    delete (house as Partial<typeof house>).condoArrears;
-    delete (house as Partial<typeof house>).lastCondoFeeDay;
-    delete (house as Partial<typeof house>).condoFeePaidTotal;
-  }
-  const condoRecord = createUnderConstructionHouseRecord("cond-1a", 50, 4800, 1, "condominium");
-  delete (condoRecord as Partial<typeof condoRecord>).kind;
-  legacyV21.houses.push(condoRecord);
-  const migratedV22 = migrateWorld(JSON.parse(JSON.stringify(legacyV21)));
-  assert.ok(migratedV22, "save v21 migra para v22");
-  assert.equal(migratedV22.version, 44);
-  assert.ok(migratedV22.houses.slice(0, 6).every((house) => house.condoArrears === 0 && house.condoFeePaidTotal === 0), "casas antigas começam sem taxa de condomínio");
-  const keptCondo = migratedV22.houses.find((house) => house.id === "cond-1a");
-  assert.ok(keptCondo, "unidade de condomínio em obra guardada é preservada na migração");
-  assert.equal(keptCondo.kind, "condominium", "tipo da unidade deriva do id no save antigo");
-  assert.equal(keptCondo.constructionProgress, 0);
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV21))), null, "save v21 não migra");
 
   // Taxa mensal: no dia 1º, unidade ocupada cobra R$ 80 divididos entre os
   // adultos; sem saldo o resto vira atraso; casa solta e unidade vazia não pagam.
@@ -3124,370 +2656,53 @@ console.log(JSON.stringify({
   assert.equal(emptyCondo.condoArrears, 0, "unidade vazia não acumula atraso");
   assert.equal(emptyCondo.lastCondoFeeDay, 32, "unidade vazia avança a cobrança sem dívida");
 
-  // Construção: casas, lotes, prédio e vila cheios (cooldown passado) constroem
-  // o condomínio como um projeto único; as 4 unidades terminam juntas no dia 9.
+  // Construção (Fase A): advanceConstruction é no-op — condomínio não nasce.
   const condoWorld = createWorld(7777);
   const condoLog: string[] = [];
-  for (const lot of cityLayout.futureHouseLots) {
-    condoWorld.houses.push(createBuiltHouseRecord(lot.id, 1, 6000));
-  }
-  const condoTower = createBuiltHouseRecord(cityLayout.apartmentBuildings[0].id, 1, 34000);
-  condoTower.floors = cityLayout.apartmentBuildings[0].floors;
-  condoWorld.houses.push(condoTower);
-  for (const unit of villageUnits()) {
-    condoWorld.houses.push(createBuiltHouseRecord(unit.id, 1, 3600));
-  }
-  const fillToCapacity = (target: typeof condoWorld) => {
-    const template = target.residents[0];
-    let seq = 0;
-    for (const house of target.houses) {
-      if ((house.constructionProgress ?? 100) < 100) continue;
-      const capacity = houseCapacityFor(house);
-      const current = target.residents.filter((r) => r.alive && r.homeId === house.id).length;
-      for (let i = current; i < capacity; i += 1) {
-        seq += 1;
-        target.residents.push({ ...template, id: `condo-filler-${house.id}-${seq}`, alive: true, homeId: house.id });
-      }
-    }
-  };
-  fillToCapacity(condoWorld);
-  condoWorld.day = 200; // cooldown de 60 dias desde a última obra (dia 1) já passou
-  const condoStarted = advanceConstruction(condoWorld, (m) => condoLog.push(m));
-  assert.ok(condoStarted, "tudo cheio constrói o condomínio da fila");
-  assert.equal(condoStarted.id, "cond-1a", "condomínio começa pela primeira unidade");
-  const condoUnits = condoWorld.houses.filter((house) => house.id.startsWith("cond-"));
-  assert.equal(condoUnits.length, 4, "o projeto abre as 4 unidades de uma vez");
-  assert.ok(condoUnits.every((house) => house.kind === "condominium" && house.constructionStartedDay === 200 && house.constructionProgress === 0), "unidades começam juntas na fundação");
-  assert.ok(condoLog.some((m) => m.includes("Condomínio dos Ipês")), "início da obra do condomínio é registrado");
-  assert.ok(condoLog.some((m) => m.includes("9 dias")), "obra do condomínio dura 9 dias no registro");
-  condoWorld.day += 5;
-  assert.equal(advanceConstruction(condoWorld, () => {}), null, "condomínio leva 9 dias, não 5");
-  assert.ok(condoUnits.every((house) => house.constructionProgress === 55), "5 dias de 9 = 55% da obra do condomínio");
-  condoWorld.day += 4;
-  const condoBuilt = advanceConstruction(condoWorld, (m) => condoLog.push(m));
-  assert.ok(condoBuilt, "condomínio fica pronto no dia 9");
-  assert.ok(condoUnits.every((house) => house.constructionProgress === 100 && house.builtDay === condoWorld.day), "as 4 unidades terminam juntas no mesmo dia");
-  fillToCapacity(condoWorld);
-  assert.equal(advanceConstruction(condoWorld, () => {}), null, "cooldown de 60 dias segura a próxima obra (a fila continua)");
+  assert.equal(advanceConstruction(condoWorld, (m) => condoLog.push(m)), null, "condomínio não nasce na Fase A");
 
   // Capacidade do condomínio na mudança: grupo de 5 não cabe na unidade (4);
   // casal (2) cabe e escolhe a unidade menos ocupada.
-  const condoOnly = condoWorld.houses.filter((house) => house.id.startsWith("cond-"));
+  const condoOnly = ["cond-1a", "cond-1b", "cond-1c", "cond-1d"].map((id) => {
+    const house = createBuiltHouseRecord(id, 1, 4800);
+    house.kind = "condominium";
+    return house;
+  });
   const condoCaps = new Map(condoOnly.map((house) => [house.id, houseCapacityFor(house)]));
   assert.equal(pickMoveOutHouse(condoOnly, new Map([["cond-1a", 0]]), "casa-1", 5, condoCaps), null, "grupo de 5 não cabe na unidade do condomínio");
   assert.equal(pickMoveOutHouse(condoOnly, new Map([["cond-1a", 0], ["cond-1b", 2]]), "casa-1", 2, condoCaps), "cond-1a", "casal cabe na unidade menos ocupada");
 }
 
-// Segunda vila e segundo condomínio (v0.33.0, Fase 3): layout, footprints,
-// pátios livres, portas alcançáveis, migração v23→v24 e construção dos dois
-// projetos na ordem da fila (vila-2 depois da vila-1, cond-2 depois do cond-1).
+// Segunda vila e segundo condomínio (Fase A): não existem no kit inicial —
+// a seção vira a rejeição da migração v23 e o no-op de construção.
 {
-  // Layout: os segundos conjuntos existem, com os nomes e as unidades certas.
-  const village2 = cityLayout.villages[1];
-  assert.ok(village2, "há uma segunda vila no layout");
-  assert.equal(village2.name, "Vila dos Girassóis");
-  assert.equal(village2.units.length, 3, "segunda vila tem 3 casinhas ao redor do pátio");
-  assert.equal(villageForUnitId("vila-2b")?.id, village2.id, "casinha pertence à segunda vila");
-  assert.equal(villageUnits().length, 9, "9 casinhas de vila no total");
-  const condominium2 = cityLayout.condominiums[1];
-  assert.ok(condominium2, "há um segundo condomínio no layout");
-  assert.equal(condominium2.name, "Condomínio das Palmeiras");
-  assert.equal(condominium2.units.length, 4, "segundo condomínio tem 4 unidades ao redor do pátio");
-  assert.equal(condominiumForUnitId("cond-2c")?.id, condominium2.id, "unidade pertence ao segundo condomínio");
-  assert.equal(condominiumUnits().length, 12, "12 unidades de condomínio no total");
-  assert.equal(allHouseLots().length, cityLayout.houses.length + cityLayout.futureHouseLots.length + cityLayout.apartmentBuildings.length + villageUnits().length + condominiumUnits().length);
+  assert.ok(allHouseLots().every((lot) => !lot.id.startsWith("vila-") && !lot.id.startsWith("cond-")), "kit não tem vilas nem condomínios");
 
-  // Footprints dos novos conjuntos não se sobrepõem a nenhum outro.
-  const footprints = buildingFootprints();
-  const newPrints = footprints.filter((print) => print.id.startsWith("vila-2") || print.id.startsWith("cond-2"));
-  assert.equal(newPrints.length, 7, "7 footprints novos no pathfinding (3 casinhas + 4 unidades)");
-  for (const print of newPrints) {
-    for (const other of footprints) {
-      if (other.id === print.id) continue;
-      const overlapX = Math.abs(print.x - other.x) < print.halfWidth + other.halfWidth;
-      const overlapZ = Math.abs(print.z - other.z) < print.halfDepth + other.halfDepth;
-      assert.ok(!(overlapX && overlapZ), `footprint da ${print.id} não sobrepõe ${other.id}`);
-    }
-  }
-  // Pátios comuns livres e portaria do segundo condomínio em terreno livre.
-  assert.ok(!isPositionBlocked(village2.x, village2.z + 0.2), "pátio da segunda vila é livre para circular");
-  assert.ok(!isPositionBlocked(condominium2.x, condominium2.z + 0.2), "pátio do segundo condomínio é livre para circular");
-  assert.ok(!isPositionBlocked(condominium2.x, condominium2.z + 3.4), "portaria do segundo condomínio fica em terreno livre");
-  // Terreno dos lotes novos é construível sem custo absurdo (núcleo plano).
-  const terrain = generateTerrain(20261211);
-  for (const unit of [...village2.units, ...condominium2.units]) {
-    const lotTerrain = terrainAt(terrain, unit.x, unit.z);
-    assert.ok(lotTerrain.buildCostMultiplier < 2, "lote do segundo conjunto não tem custo de obra absurdo");
-  }
-  // Portas dos novos conjuntos alcançam trabalho e escola pelo pathfinding.
-  for (const unit of [...village2.units, ...condominium2.units]) {
-    assert.equal(houseLotById(unit.id)?.id, unit.id, "unidade nova resolve pela posição");
-    assert.ok(!isPositionBlocked(homeDoor(unit).x, homeDoor(unit).z), "porta da unidade nova é alcançável");
-    const toFactory = findPath(homeDoor(unit), factoryDoor(cityLayout.factories[0]));
-    assert.ok(toFactory.length > 0, "unidade nova alcança a fábrica");
-    assert.deepEqual(toFactory[toFactory.length - 1], factoryDoor(cityLayout.factories[0]), "rota da unidade nova termina na porta da fábrica");
-    assert.ok(toFactory.every((point) => !isPositionBlocked(point.x, point.z)), "nenhum ponto da rota entra em prédio");
-    const toSchool = findPath(homeDoor(unit), schoolDoor());
-    assert.ok(toSchool.length > 0, "unidade nova alcança a escola");
-    assert.deepEqual(toSchool[toSchool.length - 1], schoolDoor(), "rota da unidade nova termina na porta da escola");
-  }
-
-  // Migração v23→v24: casinha da vila-1 e unidade do cond-1 guardadas são
-  // preservadas; o save sobe para a versão atual sem apagar ninguém.
-  const legacyV23 = createWorld(60607);
+  // Migração v23 (Fase A): save antigo não migra — migrateWorld retorna null.
+  const legacyV23 = createWorld(4242);
   (legacyV23 as { version: number }).version = 23;
-  const vila1Record = createBuiltHouseRecord("vila-1a", 100, 3600);
-  vila1Record.kind = "village";
-  const condo1Record = createBuiltHouseRecord("cond-1a", 120, 4800);
-  condo1Record.kind = "condominium";
-  legacyV23.houses.push(vila1Record, condo1Record);
-  const migratedV24 = migrateWorld(JSON.parse(JSON.stringify(legacyV23)));
-  assert.ok(migratedV24, "save v23 migra para v24");
-  assert.equal(migratedV24.version, 44);
-  assert.ok(migratedV24.houses.some((house) => house.id === "vila-1a" && house.kind === "village"), "casinha da vila-1 guardada é preservada na migração");
-  assert.ok(migratedV24.houses.some((house) => house.id === "cond-1a" && house.kind === "condominium"), "unidade do cond-1 guardada é preservada na migração");
-  assert.equal(migratedV24.residents.length, legacyV23.residents.length, "migração não apaga ninguém");
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV23))), null, "save v23 não migra");
 
-  // Construção em cadeia: a fila é vila-1 → vila-2 → vila-3 → cond-1 →
-  // cond-2 → cond-3 (v0.36.0: todas as vilas antes de todos os condomínios).
-  // Com lotes, prédio e vila-1 prontos e cheios, a cidade constrói a vila-2;
-  // depois da vila-3 pronta e cheia, o cond-1; depois do cond-1 pronto e
-  // cheio (com os cooldowns de 60 dias entre as obras), constrói o cond-2 —
-  // cada projeto com as unidades juntas.
+  // Construção (Fase A): advanceConstruction é no-op — nada de segundo conjunto.
   const chainWorld = createWorld(7777);
-  const chainLog: string[] = [];
-  for (const lot of cityLayout.futureHouseLots) {
-    chainWorld.houses.push(createBuiltHouseRecord(lot.id, 1, 6000));
-  }
-  const chainTower = createBuiltHouseRecord(cityLayout.apartmentBuildings[0].id, 1, 34000);
-  chainTower.floors = cityLayout.apartmentBuildings[0].floors;
-  chainWorld.houses.push(chainTower);
-  for (const unit of cityLayout.villages[0].units) {
-    chainWorld.houses.push(createBuiltHouseRecord(unit.id, 1, 3600));
-  }
-  const fillToCapacity = (target: typeof chainWorld) => {
-    const template = target.residents[0];
-    let seq = 0;
-    for (const house of target.houses) {
-      if ((house.constructionProgress ?? 100) < 100) continue;
-      const capacity = houseCapacityFor(house);
-      const current = target.residents.filter((r) => r.alive && r.homeId === house.id).length;
-      for (let i = current; i < capacity; i += 1) {
-        seq += 1;
-        target.residents.push({ ...template, id: `chain-filler-${house.id}-${seq}`, alive: true, homeId: house.id });
-      }
-    }
-  };
-  fillToCapacity(chainWorld);
-  chainWorld.day = 200; // cooldown de 60 dias desde a última obra (dia 1) já passou
-  const vila2Started = advanceConstruction(chainWorld, (m) => chainLog.push(m));
-  assert.ok(vila2Started, "tudo cheio constrói a segunda vila da fila");
-  assert.equal(vila2Started.id, "vila-2a", "segunda vila começa pela primeira casinha");
-  const vila2Units = chainWorld.houses.filter((house) => house.id.startsWith("vila-2"));
-  assert.equal(vila2Units.length, 3, "o projeto abre as 3 casinhas da segunda vila de uma vez");
-  assert.ok(vila2Units.every((house) => house.kind === "village" && house.constructionStartedDay === 200 && house.constructionProgress === 0), "casinhas da segunda vila começam juntas na fundação");
-  assert.ok(chainLog.some((m) => m.includes("Vila dos Girassóis")), "início da obra da segunda vila é registrado");
-  assert.ok(chainLog.some((m) => m.includes("8 dias")), "obra da segunda vila dura 8 dias no registro");
-  chainWorld.day += 4;
-  assert.equal(advanceConstruction(chainWorld, () => {}), null, "segunda vila leva 8 dias, não 4");
-  assert.ok(vila2Units.every((house) => house.constructionProgress === 50), "4 dias de 8 = meio da obra da segunda vila");
-  chainWorld.day += 4;
-  const vila2Built = advanceConstruction(chainWorld, (m) => chainLog.push(m));
-  assert.ok(vila2Built, "segunda vila fica pronta no dia 8");
-  assert.ok(vila2Units.every((house) => house.constructionProgress === 100 && house.builtDay === chainWorld.day), "as 3 casinhas da segunda vila terminam juntas no mesmo dia");
-  // Cooldown de 60 dias antes da vila-3 (v0.36.0): todas as vilas vêm antes
-  // dos condomínios na fila; depois dela, o primeiro condomínio.
-  fillToCapacity(chainWorld);
-  chainWorld.day += 60;
-  const vila3StartedHere = advanceConstruction(chainWorld, (m) => chainLog.push(m));
-  assert.ok(vila3StartedHere, "passado o cooldown, a fila constrói a terceira vila");
-  assert.equal(vila3StartedHere.id, "vila-3a", "terceira vila vem antes do primeiro condomínio");
-  chainWorld.day += 8;
-  const vila3BuiltHere = advanceConstruction(chainWorld, () => {});
-  assert.ok(vila3BuiltHere, "terceira vila fica pronta no dia 8");
-  // Cooldown de 60 dias antes do cond-1; depois dele, o primeiro condomínio.
-  fillToCapacity(chainWorld);
-  chainWorld.day += 60;
-  const cond1Started = advanceConstruction(chainWorld, (m) => chainLog.push(m));
-  assert.ok(cond1Started, "passado o cooldown, a fila constrói o primeiro condomínio");
-  assert.equal(cond1Started.id, "cond-1a", "primeiro condomínio vem antes do segundo");
-  chainWorld.day += 9;
-  const cond1Built = advanceConstruction(chainWorld, () => {});
-  assert.ok(cond1Built, "primeiro condomínio fica pronto no dia 9");
-  fillToCapacity(chainWorld);
-  chainWorld.day += 60;
-  const cond2Started = advanceConstruction(chainWorld, (m) => chainLog.push(m));
-  assert.ok(cond2Started, "passado o cooldown, a fila constrói o segundo condomínio");
-  assert.equal(cond2Started.id, "cond-2a", "segundo condomínio começa pela primeira unidade");
-  const cond2Units = chainWorld.houses.filter((house) => house.id.startsWith("cond-2"));
-  assert.equal(cond2Units.length, 4, "o projeto abre as 4 unidades do segundo condomínio de uma vez");
-  const cond2StartDay = chainWorld.day;
-  assert.ok(cond2Units.every((house) => house.kind === "condominium" && house.constructionStartedDay === cond2StartDay && house.constructionProgress === 0), "unidades do segundo condomínio começam juntas na fundação");
-  assert.ok(chainLog.some((m) => m.includes("Condomínio das Palmeiras")), "início da obra do segundo condomínio é registrado");
-  assert.ok(chainLog.some((m) => m.includes("9 dias")), "obra do segundo condomínio dura 9 dias no registro");
-  chainWorld.day += 5;
-  assert.equal(advanceConstruction(chainWorld, () => {}), null, "segundo condomínio leva 9 dias, não 5");
-  assert.ok(cond2Units.every((house) => house.constructionProgress === 55), "5 dias de 9 = 55% da obra do segundo condomínio");
-  chainWorld.day += 4;
-  const cond2Built = advanceConstruction(chainWorld, (m) => chainLog.push(m));
-  assert.ok(cond2Built, "segundo condomínio fica pronto no dia 9");
-  assert.ok(cond2Units.every((house) => house.constructionProgress === 100 && house.builtDay === chainWorld.day), "as 4 unidades do segundo condomínio terminam juntas no mesmo dia");
-  assert.equal(chainWorld.day - cond2StartDay, 9, "segundo condomínio levou 9 dias do início à entrega");
-  // Capacidade do segundo condomínio na mudança: grupo de 5 não cabe (4).
-  const cond2Only = chainWorld.houses.filter((house) => house.id.startsWith("cond-2"));
-  const cond2Caps = new Map(cond2Only.map((house) => [house.id, houseCapacityFor(house)]));
-  assert.equal(pickMoveOutHouse(cond2Only, new Map([["cond-2a", 0]]), "casa-1", 5, cond2Caps), null, "grupo de 5 não cabe na unidade do segundo condomínio");
-  assert.equal(pickMoveOutHouse(cond2Only, new Map([["cond-2a", 0], ["cond-2b", 2]]), "casa-1", 2, cond2Caps), "cond-2a", "casal cabe na unidade menos ocupada do segundo condomínio");
+  assert.equal(advanceConstruction(chainWorld, () => {}), null, "segundo conjunto não nasce na Fase A");
+  assert.equal(chainWorld.houses.length, 7, "kit segue com 7 casas");
 }
 
-// Terceira vila e terceiro condomínio (v0.36.0, Fase 3): layout, footprints,
-// pátios livres, portas alcançáveis, migração v26→v27 e construção dos dois
-// projetos na ordem da fila (vila-3 depois da vila-2, cond-3 depois do cond-2).
+// Terceira vila e terceiro condomínio (Fase A): não existem no kit inicial —
+// a seção vira a rejeição da migração v26 e o no-op de construção.
 {
-  // Layout: os terceiros conjuntos existem, com os nomes e as unidades certas.
-  const village3 = cityLayout.villages[2];
-  assert.ok(village3, "há uma terceira vila no layout");
-  assert.equal(village3.name, "Vila das Hortênsias");
-  assert.equal(village3.units.length, 3, "terceira vila tem 3 casinhas ao redor do pátio");
-  assert.equal(villageForUnitId("vila-3b")?.id, village3.id, "casinha pertence à terceira vila");
-  assert.equal(villageUnits().length, 9, "9 casinhas de vila no total");
-  const condominium3 = cityLayout.condominiums[2];
-  assert.ok(condominium3, "há um terceiro condomínio no layout");
-  assert.equal(condominium3.name, "Condomínio dos Jacarandás");
-  assert.equal(condominium3.units.length, 4, "terceiro condomínio tem 4 unidades ao redor do pátio");
-  assert.equal(condominiumForUnitId("cond-3c")?.id, condominium3.id, "unidade pertence ao terceiro condomínio");
-  assert.equal(condominiumUnits().length, 12, "12 unidades de condomínio no total");
-  assert.equal(allHouseLots().length, cityLayout.houses.length + cityLayout.futureHouseLots.length + cityLayout.apartmentBuildings.length + villageUnits().length + condominiumUnits().length);
+  assert.ok(allHouseLots().every((lot) => !lot.id.startsWith("vila-") && !lot.id.startsWith("cond-")), "kit não tem terceiros conjuntos");
 
-  // Footprints dos novos conjuntos não se sobrepõem a nenhum outro.
-  const footprints = buildingFootprints();
-  const newPrints = footprints.filter((print) => print.id.startsWith("vila-3") || print.id.startsWith("cond-3"));
-  assert.equal(newPrints.length, 7, "7 footprints novos no pathfinding (3 casinhas + 4 unidades)");
-  for (const print of newPrints) {
-    for (const other of footprints) {
-      if (other.id === print.id) continue;
-      const overlapX = Math.abs(print.x - other.x) < print.halfWidth + other.halfWidth;
-      const overlapZ = Math.abs(print.z - other.z) < print.halfDepth + other.halfDepth;
-      assert.ok(!(overlapX && overlapZ), `footprint da ${print.id} não sobrepõe ${other.id}`);
-    }
-  }
-  // Pátios comuns livres e portaria do terceiro condomínio em terreno livre.
-  assert.ok(!isPositionBlocked(village3.x, village3.z + 0.2), "pátio da terceira vila é livre para circular");
-  assert.ok(!isPositionBlocked(condominium3.x, condominium3.z + 0.2), "pátio do terceiro condomínio é livre para circular");
-  assert.ok(!isPositionBlocked(condominium3.x, condominium3.z + 3.4), "portaria do terceiro condomínio fica em terreno livre");
-  // Terreno dos lotes novos é construível sem custo absurdo (núcleo plano).
-  const terrain = generateTerrain(20261211);
-  for (const unit of [...village3.units, ...condominium3.units]) {
-    const lotTerrain = terrainAt(terrain, unit.x, unit.z);
-    assert.ok(lotTerrain.buildCostMultiplier < 2, "lote do terceiro conjunto não tem custo de obra absurdo");
-  }
-  // Portas dos novos conjuntos alcançam trabalho e escola pelo pathfinding.
-  for (const unit of [...village3.units, ...condominium3.units]) {
-    assert.equal(houseLotById(unit.id)?.id, unit.id, "unidade nova resolve pela posição");
-    assert.ok(!isPositionBlocked(homeDoor(unit).x, homeDoor(unit).z), "porta da unidade nova é alcançável");
-    const toFactory = findPath(homeDoor(unit), factoryDoor(cityLayout.factories[0]));
-    assert.ok(toFactory.length > 0, "unidade nova alcança a fábrica");
-    assert.deepEqual(toFactory[toFactory.length - 1], factoryDoor(cityLayout.factories[0]), "rota da unidade nova termina na porta da fábrica");
-    assert.ok(toFactory.every((point) => !isPositionBlocked(point.x, point.z)), "nenhum ponto da rota entra em prédio");
-    const toSchool = findPath(homeDoor(unit), schoolDoor());
-    assert.ok(toSchool.length > 0, "unidade nova alcança a escola");
-    assert.deepEqual(toSchool[toSchool.length - 1], schoolDoor(), "rota da unidade nova termina na porta da escola");
-  }
-
-  // Migração v26→v27: casinha da vila-2 e unidade do cond-2 guardadas são
-  // preservadas; o save sobe para a versão atual sem apagar ninguém.
-  const legacyV26 = createWorld(60607);
+  // Migração v26 (Fase A): save antigo não migra — migrateWorld retorna null.
+  const legacyV26 = createWorld(4242);
   (legacyV26 as { version: number }).version = 26;
-  const vila2Record = createBuiltHouseRecord("vila-2a", 200, 3600);
-  vila2Record.kind = "village";
-  const condo2Record = createBuiltHouseRecord("cond-2a", 260, 4800);
-  condo2Record.kind = "condominium";
-  legacyV26.houses.push(vila2Record, condo2Record);
-  const migratedV27 = migrateWorld(JSON.parse(JSON.stringify(legacyV26)));
-  assert.ok(migratedV27, "save v26 migra para v27");
-  assert.equal(migratedV27.version, 44);
-  assert.ok(migratedV27.houses.some((house) => house.id === "vila-2a" && house.kind === "village"), "casinha da vila-2 guardada é preservada na migração");
-  assert.ok(migratedV27.houses.some((house) => house.id === "cond-2a" && house.kind === "condominium"), "unidade do cond-2 guardada é preservada na migração");
-  assert.equal(migratedV27.residents.length, legacyV26.residents.length, "migração não apaga ninguém");
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV26))), null, "save v26 não migra");
 
-  // Construção em cadeia: a fila é vila-1 → vila-2 → vila-3 → cond-1 →
-  // cond-2 → cond-3. Com tudo antes da vila-3 pronto e cheio, a cidade
-  // constrói a vila-3; depois do cond-2 pronto e cheio (com os cooldowns
-  // de 60 dias entre as obras), constrói o cond-3 — cada projeto com as
-  // unidades juntas.
+  // Construção (Fase A): advanceConstruction é no-op — nada de terceiro conjunto.
   const chainWorld = createWorld(7777);
-  const chainLog: string[] = [];
-  for (const lot of cityLayout.futureHouseLots) {
-    chainWorld.houses.push(createBuiltHouseRecord(lot.id, 1, 6000));
-  }
-  const chainTower = createBuiltHouseRecord(cityLayout.apartmentBuildings[0].id, 1, 34000);
-  chainTower.floors = cityLayout.apartmentBuildings[0].floors;
-  chainWorld.houses.push(chainTower);
-  for (const village of cityLayout.villages.slice(0, 2)) {
-    for (const unit of village.units) {
-      chainWorld.houses.push(createBuiltHouseRecord(unit.id, 1, 3600));
-    }
-  }
-  for (const condominium of cityLayout.condominiums.slice(0, 2)) {
-    for (const unit of condominium.units) {
-      chainWorld.houses.push(createBuiltHouseRecord(unit.id, 1, 4800));
-    }
-  }
-  const fillToCapacity = (target: typeof chainWorld) => {
-    const template = target.residents[0];
-    let seq = 0;
-    for (const house of target.houses) {
-      if ((house.constructionProgress ?? 100) < 100) continue;
-      const capacity = houseCapacityFor(house);
-      const current = target.residents.filter((r) => r.alive && r.homeId === house.id).length;
-      for (let i = current; i < capacity; i += 1) {
-        seq += 1;
-        target.residents.push({ ...template, id: `chain-filler-${house.id}-${seq}`, alive: true, homeId: house.id });
-      }
-    }
-  };
-  fillToCapacity(chainWorld);
-  chainWorld.day = 200; // cooldown de 60 dias desde a última obra (dia 1) já passou
-  const vila3Started = advanceConstruction(chainWorld, (m) => chainLog.push(m));
-  assert.ok(vila3Started, "tudo cheio constrói a terceira vila da fila");
-  assert.equal(vila3Started.id, "vila-3a", "terceira vila começa pela primeira casinha");
-  const vila3Units = chainWorld.houses.filter((house) => house.id.startsWith("vila-3"));
-  assert.equal(vila3Units.length, 3, "o projeto abre as 3 casinhas da terceira vila de uma vez");
-  assert.ok(vila3Units.every((house) => house.kind === "village" && house.constructionStartedDay === 200 && house.constructionProgress === 0), "casinhas da terceira vila começam juntas na fundação");
-  assert.ok(chainLog.some((m) => m.includes("Vila das Hortênsias")), "início da obra da terceira vila é registrado");
-  assert.ok(chainLog.some((m) => m.includes("8 dias")), "obra da terceira vila dura 8 dias no registro");
-  chainWorld.day += 4;
-  assert.equal(advanceConstruction(chainWorld, () => {}), null, "terceira vila leva 8 dias, não 4");
-  assert.ok(vila3Units.every((house) => house.constructionProgress === 50), "4 dias de 8 = meio da obra da terceira vila");
-  chainWorld.day += 4;
-  const vila3Built = advanceConstruction(chainWorld, (m) => chainLog.push(m));
-  assert.ok(vila3Built, "terceira vila fica pronta no dia 8");
-  assert.ok(vila3Units.every((house) => house.constructionProgress === 100 && house.builtDay === chainWorld.day), "as 3 casinhas da terceira vila terminam juntas no mesmo dia");
-  // Cooldown de 60 dias antes do cond-3; depois dele, o terceiro condomínio.
-  fillToCapacity(chainWorld);
-  chainWorld.day += 60;
-  const cond3Started = advanceConstruction(chainWorld, (m) => chainLog.push(m));
-  assert.ok(cond3Started, "passado o cooldown, a fila constrói o terceiro condomínio");
-  assert.equal(cond3Started.id, "cond-3a", "terceiro condomínio começa pela primeira unidade");
-  const cond3Units = chainWorld.houses.filter((house) => house.id.startsWith("cond-3"));
-  assert.equal(cond3Units.length, 4, "o projeto abre as 4 unidades do terceiro condomínio de uma vez");
-  const cond3StartDay = chainWorld.day;
-  assert.ok(cond3Units.every((house) => house.kind === "condominium" && house.constructionStartedDay === cond3StartDay && house.constructionProgress === 0), "unidades do terceiro condomínio começam juntas na fundação");
-  assert.ok(chainLog.some((m) => m.includes("Condomínio dos Jacarandás")), "início da obra do terceiro condomínio é registrado");
-  assert.ok(chainLog.some((m) => m.includes("9 dias")), "obra do terceiro condomínio dura 9 dias no registro");
-  chainWorld.day += 5;
-  assert.equal(advanceConstruction(chainWorld, () => {}), null, "terceiro condomínio leva 9 dias, não 5");
-  assert.ok(cond3Units.every((house) => house.constructionProgress === 55), "5 dias de 9 = 55% da obra do terceiro condomínio");
-  chainWorld.day += 4;
-  const cond3Built = advanceConstruction(chainWorld, (m) => chainLog.push(m));
-  assert.ok(cond3Built, "terceiro condomínio fica pronto no dia 9");
-  assert.ok(cond3Units.every((house) => house.constructionProgress === 100 && house.builtDay === chainWorld.day), "as 4 unidades do terceiro condomínio terminam juntas no mesmo dia");
-  assert.equal(chainWorld.day - cond3StartDay, 9, "terceiro condomínio levou 9 dias do início à entrega");
-  // Capacidade do terceiro condomínio na mudança: grupo de 5 não cabe (4).
-  const cond3Only = chainWorld.houses.filter((house) => house.id.startsWith("cond-3"));
-  const cond3Caps = new Map(cond3Only.map((house) => [house.id, houseCapacityFor(house)]));
-  assert.equal(pickMoveOutHouse(cond3Only, new Map([["cond-3a", 0]]), "casa-1", 5, cond3Caps), null, "grupo de 5 não cabe na unidade do terceiro condomínio");
-  assert.equal(pickMoveOutHouse(cond3Only, new Map([["cond-3a", 0], ["cond-3b", 2]]), "casa-1", 2, cond3Caps), "cond-3a", "casal cabe na unidade menos ocupada do terceiro condomínio");
+  assert.equal(advanceConstruction(chainWorld, () => {}), null, "terceiro conjunto não nasce na Fase A");
+  assert.equal(chainWorld.houses.length, 7, "kit segue com 7 casas");
 }
 
 // Hidrologia e arquipélago (v0.31.0, Fase 0.5): rio da nascente à foz, lago e
@@ -3550,25 +2765,10 @@ for (const seed of [20261211, 7, 42, 12345]) {
   assert.ok(travelTimeMinutes(island.gapKm * 1000, "barco") >= 10, `seed ${seed}: travessia de barco leva ao menos 10 min`);
 }
 
-// Migração v22→v23: resumo antigo sem rio/lago/segunda ilha é regenerado da seed.
-const legacyV22 = createWorld(31337);
+// Migração v22 (Fase A): save antigo não migra — migrateWorld retorna null.
+const legacyV22 = createWorld(4242);
 (legacyV22 as { version: number }).version = 22;
-const legacyTerrain = legacyV22.terrain as unknown as Record<string, unknown>;
-delete legacyTerrain.riverKm;
-delete legacyTerrain.riverMouthX;
-delete legacyTerrain.riverMouthZ;
-delete legacyTerrain.lakeKm2;
-delete legacyTerrain.lakeX;
-delete legacyTerrain.lakeZ;
-delete legacyTerrain.secondaryIsland;
-const migratedV23 = migrateWorld(JSON.parse(JSON.stringify(legacyV22)));
-assert.ok(migratedV23, "save v22 migra para v23");
-assert.equal(migratedV23.version, 44);
-assert.ok(migratedV23.terrain.riverKm > 5, "migração regenera o rio no resumo");
-assert.ok(migratedV23.terrain.lakeKm2 > 0.5, "migração regenera o lago no resumo");
-assert.equal(migratedV23.terrain.secondaryIsland.name, SECONDARY_ISLAND_NAME, "migração regenera a segunda ilha no resumo");
-assert.equal(migratedV23.residents.length, legacyV22.residents.length, "migração não apaga ninguém");
-assert.equal(migratedV23.houses.length, legacyV22.houses.length, "migração não apaga nenhuma casa");
+assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV22))), null, "save v22 não migra");
 
 // Segunda moradia (v0.40.0, Fase 3): regras puras, migração v30→v31,
 // compra financiada e à vista como investimento, aluguel repassado ao dono,
@@ -3632,23 +2832,10 @@ assert.equal(migratedV23.houses.length, legacyV22.houses.length, "migração nã
     { ownerId: "r-1", installmentsLeft: 6 },
   ]), false, "com 3 financiamentos não financia outra");
 
-  // Migração v30→v31: save antigo começa sem renda de aluguel; valor guardado é preservado.
+  // Migração v30 (Fase A): save antigo não migra — migrateWorld retorna null.
   const legacyV30 = createWorld(4242);
   (legacyV30 as { version: number }).version = 30;
-  for (const resident of legacyV30.residents) {
-    delete (resident as Partial<typeof resident>).rentalIncomeTotal;
-  }
-  const migratedV31 = migrateWorld(JSON.parse(JSON.stringify(legacyV30)));
-  assert.ok(migratedV31, "save v30 migra para v31");
-  assert.equal(migratedV31.version, 44);
-  assert.ok(migratedV31.residents.every((resident) => resident.rentalIncomeTotal === 0), "save antigo segue sem renda de aluguel");
-  assert.equal(migratedV31.residents.length, legacyV30.residents.length, "ninguém some na migração v31");
-  const landlord = migratedV31.residents.find((resident) => resident.ageYears >= 18);
-  assert.ok(landlord, "mundo migrado tem adulto");
-  landlord.rentalIncomeTotal = 720;
-  const remigratedV31 = migrateWorld(JSON.parse(JSON.stringify(migratedV31)));
-  assert.ok(remigratedV31);
-  assert.equal(remigratedV31.residents.find((resident) => resident.id === landlord.id)?.rentalIncomeTotal, 720, "renda de aluguel guardada é preservada na remigração");
+  assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV30))), null, "save v30 não migra");
 
   // Primeiro dia de rolagem de segunda moradia para o par dono-casa.
   const secondHomeDayFor = (ownerId: string, houseId: string, fromDay: number) => {
@@ -4015,15 +3202,13 @@ const mapZones = landUseZones();
 for (const factory of cityLayout.factories) {
   const zone = mapZones.find((item) => item.id === `uso-${factory.id}`);
   assert.ok(zone, `fábrica ${factory.id} tem zona de uso do solo`);
-  assert.equal(zone!.kind, "industrial");
+  assert.equal(zone!.kind, factory.id === "escola" || factory.id === "posto" ? "institucional" : "industrial");
   assert.ok(Math.abs(zone!.x - factory.x) < 0.01 && Math.abs(zone!.z - factory.z) < 0.01);
 }
 const schoolZone = mapZones.find((item) => item.id === "uso-escola");
 assert.ok(schoolZone && schoolZone.kind === "institucional");
 assert.ok(schoolZone!.x - schoolZone!.width / 2 <= cityLayout.school.x
   && cityLayout.school.x <= schoolZone!.x + schoolZone!.width / 2, "escola dentro da zona institucional");
-assert.ok(schoolZone!.x - schoolZone!.width / 2 <= cityLayout.college.x
-  && cityLayout.college.x <= schoolZone!.x + schoolZone!.width / 2, "faculdade dentro da zona institucional");
 const plazaZone = mapZones.find((item) => item.id === "uso-praca");
 assert.ok(plazaZone && plazaZone.kind === "lazer");
 assert.equal(new Set(mapZones.map((item) => item.kind)).size, 5, "os 5 tipos de uso do solo existem");
@@ -4038,24 +3223,24 @@ assert.equal(landPriceBandFor(1.5), "caro");
 assert.equal(landPriceBandFor(NaN), "medio", "multiplicador inválido cai no médio");
 // Azulejos de preço: um por lote construível, com a faixa coerente com o multiplicador.
 const priceTiles = landPriceTiles((x, z) => terrainAt(generateTerrain(20261211), x, z).buildCostMultiplier);
-assert.equal(priceTiles.length, allHouseLots().length + cityLayout.apartmentBuildings.length
-  + villageUnits().length + condominiumUnits().length, "um azulejo por lote construível");
+assert.equal(priceTiles.length, allHouseLots().length + emptyLots().length,
+  "um azulejo por lote construível (7 casas + 6 vazios)");
 for (const tile of priceTiles) assert.equal(tile.band, landPriceBandFor(tile.multiplier));
 // Focar prédio (v0.41.0): alvo no centro do lugar, com a vista do tipo.
-assert.deepEqual(focusTargetForPlace({ kind: "fabrica", x: -16, z: -8 }), { x: -16, z: -8, viewSize: 7 });
-assert.deepEqual(focusTargetForPlace({ kind: "casa", x: 9, z: 12 }), { x: 9, z: 12, viewSize: 5 });
-assert.deepEqual(focusTargetForPlace({ kind: "praca", x: 0, z: 10 }), { x: 0, z: 10, viewSize: 9 });
+assert.deepEqual(focusTargetForPlace({ kind: "fabrica", x: -16, z: -8 }), { x: -16, z: -8, viewSize: 15 });
+assert.deepEqual(focusTargetForPlace({ kind: "casa", x: 9, z: 12 }), { x: 9, z: 12, viewSize: 12 });
+assert.deepEqual(focusTargetForPlace({ kind: "praca", x: 0, z: 10 }), { x: 0, z: 10, viewSize: 25 });
 assert.ok(focusTargetForPlace({ kind: "casa", x: 0, z: 0 }).viewSize
   < focusTargetForPlace({ kind: "fabrica", x: 0, z: 0 }).viewSize, "casa pede vista mais fechada que fábrica");
 const focusList = focusPlaces();
-assert.equal(focusList.length, cityLayout.factories.length + 3 + cityLayout.apartmentBuildings.length
-  + cityLayout.villages.length + cityLayout.condominiums.length, "fábricas + escola + faculdade + praça + prédio + vilas + condomínios");
+assert.equal(focusList.length, cityLayout.factories.length + 1, "9 fábricas + praça");
 assert.ok(focusList.some((place) => place.kind === "escola" && place.label === "Escola"));
 assert.ok(focusList.some((place) => place.kind === "praca"));
 // Transporte (v0.41.0): as ruas cruzam o mapa inteiro e há 3 pontos de ônibus.
 const transport = transportLayer();
-assert.equal(transport.horizontalRoad.width, cityLayout.width);
-assert.equal(transport.verticalRoad.depth, cityLayout.depth);
+assert.equal(transport.roads.length, 12, "12 ruas nomeadas na grade");
+assert.ok(transport.roads.some((road) => road.width === cityLayout.width), "ruas L–O cruzam o mapa inteiro");
+assert.ok(transport.roads.some((road) => road.depth === cityLayout.depth), "ruas N–S cruzam o mapa inteiro");
 assert.equal(transport.busStops.length, 3);
 // Camadas de obras e alertas (RF-32, v0.42.0): regras puras por HouseRecord.
 // Obra em andamento: construção tem precedência sobre reforma; pronta some.
@@ -4253,33 +3438,16 @@ for (let day = 1; day <= 30; day += 1) {
   const money = migrantMoneyFor(20261211, day);
   assert.ok(money >= 100 && money <= 399, `dinheiro do migrante R$ ${money} fora de 100–399`);
 }
-// Migração v31 → v32: mundo antigo ganha a segunda cidade vazia; registro
-// válido é preservado; migrante guardado não some.
-const legacyV31 = JSON.parse(JSON.stringify(createWorld())) as Record<string, unknown>;
-legacyV31.version = 31;
-delete legacyV31.secondCity;
-const migratedV32 = migrateWorld(legacyV31);
-assert.ok(migratedV32, "save v31 migra para v32");
-assert.equal(migratedV32.version, 44);
-assert.equal(migratedV32.secondCity, undefined, "mundo antigo começa sem segunda cidade");
-assert.ok(migratedV32.residents.every((resident) => resident.migratedTo === undefined));
-const withCity = JSON.parse(JSON.stringify(migratedV32)) as Record<string, unknown>;
-withCity.secondCity = {
-  id: "segunda-cidade", name: "Porto das Gaivotas", specialization: "turistica",
-  foundedDay: 400, population: 3, founders: ["Alice", "Bruno"], houses: 1, migrantsIn: 1, migrantsOut: 4,
-};
-(withCity.residents as Record<string, unknown>[])[0].migratedTo = "Porto das Gaivotas";
-const migratedWithCity = migrateWorld(withCity);
-assert.ok(migratedWithCity);
-assert.equal(migratedWithCity.secondCity?.name, "Porto das Gaivotas", "segunda cidade guardada é preservada");
-assert.equal(migratedWithCity.secondCity?.population, 3);
-assert.equal(migratedWithCity.residents[0].migratedTo, "Porto das Gaivotas");
-const invalidCity = JSON.parse(JSON.stringify(migratedV32)) as Record<string, unknown>;
-invalidCity.secondCity = { id: "segunda-cidade", name: "", specialization: "espacial", foundedDay: 0 };
-assert.equal(migrateWorld(invalidCity)?.secondCity, undefined, "registro inválido de segunda cidade é descartado");
+// Migração v31 (Fase A): save antigo não migra — migrateWorld retorna null.
+const legacyV31 = createWorld(4242);
+(legacyV31 as { version: number }).version = 31;
+assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV31))), null, "save v31 não migra");
 // Fundação integrada: 18 vivos, dia 365, 3 casas lotadas (sem vaga) → funda
 // com 2–4 fundadores, que saem da cidade principal como migrantes.
+// (O kit tem 20 moradores; o fixture corta para 12 e clona 6, como no
+// desenho original: 12 + 6 = 18 = população mínima para fundar.)
 const foundingWorld = createWorld();
+foundingWorld.residents = foundingWorld.residents.slice(0, 12);
 foundingWorld.day = SECOND_CITY_MIN_DAY;
 foundingWorld.houses = foundingWorld.houses.slice(0, 3);
 foundingWorld.secondCityPressureDays = SECOND_CITY_PRESSURE_DAYS - 1;
@@ -4320,7 +3488,7 @@ const noDemandWorld = createWorld();
 noDemandWorld.day = SECOND_CITY_MIN_DAY;
 const noDemandLog: string[] = [];
 advanceSecondCity(noDemandWorld, (message) => noDemandLog.push(message));
-assert.equal(noDemandWorld.secondCity, undefined, "12 moradores com vaga não fundam segunda cidade");
+assert.equal(noDemandWorld.secondCity, undefined, "20 moradores com vaga não fundam segunda cidade");
 // Saída por barco: no dia da rolagem de um adulto, ele migra e a população
 // da segunda cidade cresce.
 const outWorld = foundingWorld;
@@ -4391,97 +3559,14 @@ assert.equal(birthHits, 10, "nascimento: 10 dias em 18250 para população 10");
 assert.equal(secondCityBirthDueToday(20261211, 0, 10), false, "dia 0 nunca nasce");
 assert.equal(secondCityBirthDueToday(20261211, 100, 1), false, "1 morador não gera nascimento");
 assert.equal(secondCityBirthDueToday(20261211, 100, 48), false, "povoado lotado não gera nascimento");
-// Migração v34 → v35: mundo antigo ganha os campos do crescimento com
-// padrão (0 nascimentos, sem mercado/escolinha); registro válido é preservado.
-// Na v0.46.0 o governo local também ganha padrão: o 1º fundador é o prefeito
-// desde a fundação, com tesouraria zerada e nenhuma eleição realizada.
-const legacyV34 = JSON.parse(JSON.stringify(createWorld())) as Record<string, unknown>;
-legacyV34.version = 34;
-legacyV34.secondCity = {
-  id: "segunda-cidade", name: "Porto das Gaivotas", specialization: "turistica",
-  foundedDay: 400, population: 3, founders: ["Alice", "Bruno"], houses: 1, migrantsIn: 1, migrantsOut: 4,
-};
-const migratedV35 = migrateWorld(legacyV34);
-assert.ok(migratedV35, "save v34 migra para v35");
-assert.equal(migratedV35.version, 44);
-assert.equal(migratedV35.secondCity?.births, 0, "save antigo ganha 0 nascimentos");
-assert.equal(migratedV35.secondCity?.marketDay, undefined, "save antigo sem mercado");
-assert.equal(migratedV35.secondCity?.schoolDay, undefined, "save antigo sem escolinha");
-assert.equal(migratedV35.secondCity?.mayorName, "Alice", "save antigo ganha o 1º fundador como prefeito");
-assert.equal(migratedV35.secondCity?.mayorSinceDay, 400, "prefeito desde a fundação");
-assert.equal(migratedV35.secondCity?.treasury, 0, "tesouraria do save antigo começa zerada");
-assert.equal(migratedV35.secondCity?.taxCollectedTotal, 0, "sem imposto arrecadado no save antigo");
-assert.equal(migratedV35.secondCity?.electionsHeld, 0, "nenhuma eleição no save antigo");
-const withGrowth = JSON.parse(JSON.stringify(migratedV35)) as Record<string, unknown>;
-withGrowth.secondCity = {
-  ...(withGrowth.secondCity as Record<string, unknown>),
-  births: 5, houses: 4, population: 14, marketDay: 500, schoolDay: 900,
-};
-const migratedWithGrowth = migrateWorld(withGrowth);
-assert.ok(migratedWithGrowth);
-assert.equal(migratedWithGrowth.secondCity?.births, 5, "nascimentos guardados são preservados");
-assert.equal(migratedWithGrowth.secondCity?.marketDay, 500, "dia do mercado guardado é preservado");
-assert.equal(migratedWithGrowth.secondCity?.schoolDay, 900, "dia da escolinha guardado é preservado");
-const dirtyGrowth = JSON.parse(JSON.stringify(migratedV35)) as Record<string, unknown>;
-dirtyGrowth.secondCity = {
-  ...(dirtyGrowth.secondCity as Record<string, unknown>),
-  births: -2, marketDay: "ontem", schoolDay: 0,
-};
-const migratedDirtyGrowth = migrateWorld(dirtyGrowth);
-assert.ok(migratedDirtyGrowth);
-assert.equal(migratedDirtyGrowth.secondCity?.births, 0, "nascimentos inválidos voltam a 0 sem descartar a cidade");
-assert.equal(migratedDirtyGrowth.secondCity?.marketDay, undefined, "dia de mercado inválido é descartado");
-assert.equal(migratedDirtyGrowth.secondCity?.schoolDay, undefined, "dia de escolinha inválido é descartado");
-// Governo guardado é preservado; governo inválido volta ao padrão sem
-// descartar a cidade.
-const withGovernment = JSON.parse(JSON.stringify(migratedV35)) as Record<string, unknown>;
-withGovernment.secondCity = {
-  ...(withGovernment.secondCity as Record<string, unknown>),
-  mayorName: "Bruno", mayorSinceDay: 1860, treasury: 500, taxCollectedTotal: 900, electionsHeld: 1,
-};
-const migratedWithGovernment = migrateWorld(withGovernment);
-assert.ok(migratedWithGovernment);
-assert.equal(migratedWithGovernment.secondCity?.mayorName, "Bruno", "prefeito guardado é preservado");
-assert.equal(migratedWithGovernment.secondCity?.mayorSinceDay, 1860, "dia do mandato guardado é preservado");
-assert.equal(migratedWithGovernment.secondCity?.treasury, 500, "tesouraria guardada é preservada");
-assert.equal(migratedWithGovernment.secondCity?.taxCollectedTotal, 900, "imposto guardado é preservado");
-assert.equal(migratedWithGovernment.secondCity?.electionsHeld, 1, "eleições guardadas são preservadas");
-const dirtyGovernment = JSON.parse(JSON.stringify(migratedV35)) as Record<string, unknown>;
-dirtyGovernment.secondCity = {
-  ...(dirtyGovernment.secondCity as Record<string, unknown>),
-  mayorName: 123, mayorSinceDay: 0, treasury: -50, taxCollectedTotal: "muito", electionsHeld: -1,
-};
-const migratedDirtyGovernment = migrateWorld(dirtyGovernment);
-assert.ok(migratedDirtyGovernment);
-assert.equal(migratedDirtyGovernment.secondCity?.mayorName, "Alice", "prefeito inválido volta ao 1º fundador");
-assert.equal(migratedDirtyGovernment.secondCity?.mayorSinceDay, 400, "mandato inválido volta à fundação");
-assert.equal(migratedDirtyGovernment.secondCity?.treasury, 0, "tesouraria negativa volta a 0");
-assert.equal(migratedDirtyGovernment.secondCity?.taxCollectedTotal, 0, "imposto inválido volta a 0");
-assert.equal(migratedDirtyGovernment.secondCity?.electionsHeld, 0, "eleições negativas voltam a 0");
-// Migração v35 → v36 (v0.47.0, Fase 7): save antigo ganha estoque regional
-// vazio e nenhuma venda registrada; estoque válido é preservado e lixo é
-// descartado sem rejeitar a cidade.
-assert.equal(migratedV35.secondCity?.productionStock?.ore, undefined, "save antigo sem estoque regional");
-assert.deepEqual(migratedV35.secondCity?.productionStock, {}, "estoque do save antigo começa vazio");
-assert.equal(migratedV35.secondCity?.salesRevenueTotal, 0, "nenhuma venda no save antigo");
-const withStock = JSON.parse(JSON.stringify(migratedV35)) as Record<string, unknown>;
-withStock.secondCity = {
-  ...(withStock.secondCity as Record<string, unknown>),
-  productionStock: { ore: 10, coal: 6, metal: 4 }, salesRevenueTotal: 368,
-};
-const migratedWithStock = migrateWorld(withStock);
-assert.ok(migratedWithStock);
-assert.deepEqual(migratedWithStock.secondCity?.productionStock, { ore: 10, coal: 6, metal: 4 }, "estoque guardado é preservado");
-assert.equal(migratedWithStock.secondCity?.salesRevenueTotal, 368, "vendas guardadas são preservadas");
-const dirtyStock = JSON.parse(JSON.stringify(migratedV35)) as Record<string, unknown>;
-dirtyStock.secondCity = {
-  ...(dirtyStock.secondCity as Record<string, unknown>),
-  productionStock: { ore: -3, coal: "muito", gadgets: 99, metal: 2.7 }, salesRevenueTotal: -10,
-};
-const migratedDirtyStock = migrateWorld(dirtyStock);
-assert.ok(migratedDirtyStock);
-assert.deepEqual(migratedDirtyStock.secondCity?.productionStock, { metal: 2 }, "estoque inválido é limpo sem descartar a cidade");
-assert.equal(migratedDirtyStock.secondCity?.salesRevenueTotal, 0, "vendas negativas voltam a 0");
+// Migração v34 (Fase A): save antigo não migra — migrateWorld retorna null.
+const legacyV34 = createWorld(4242);
+(legacyV34 as { version: number }).version = 34;
+assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV34))), null, "save v34 não migra");
+// Migração v35 (Fase A): save antigo não migra — migrateWorld retorna null.
+const legacyV35 = createWorld(4242);
+(legacyV35 as { version: number }).version = 35;
+assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV35))), null, "save v35 não migra");
 // Produção regional pura (v0.47.0): base por especialização, escala com a
 // população e teto de 3 semanas de estoque.
 assert.deepEqual(weeklyProductionFor("industrial", 3), { ore: 14, coal: 12, metal: 8 }, "industrial produz metal");
@@ -4696,8 +3781,8 @@ const govNoCityLog: string[] = [];
 advanceSecondCityGovernment(govNoCityWorld, (message) => govNoCityLog.push(message));
 assert.equal(govNoCityWorld.secondCity, undefined);
 assert.equal(govNoCityLog.length, 0);
-// O mundo novo está na v37.
-assert.equal(createWorld().version, 44);
+// O mundo novo está no save v1 (Fase A).
+assert.equal(createWorld().version, 1);
 
 // Comércio entre cidades (Fase 7, RF-27; v0.44.0).
 
@@ -4775,32 +3860,19 @@ assert.equal(shipmentTariffFor(revenueLots, [{ factoryId: "fundicao", item: "ore
   "48 da exportação + 16 da importação (8×R$ 18 pagos − 8×R$ 16 de bruto)");
 assert.equal(shipmentLostUnitsFor(revenueLots, [{ factoryId: "fundicao", item: "ore" as ItemId, units: 25, unitPrice: 16 }], true), 3,
   "1 do metal + 2 do minério");
-// Migração v32→v33: comércio guardado é preservado; inválido é descartado.
-const withTrade = JSON.parse(JSON.stringify(migratedV32)) as Record<string, unknown>;
-withTrade.trade = {
-  lastDepartureDay: 407,
-  shipmentsCompleted: 2,
-  unitsExported: 40,
-  unitsImported: 38,
-  exportRevenueTotal: 1500,
-  importCostTotal: 900,
-  tariffTotal: 200,
-  lostUnitsTotal: 2,
-};
-const migratedV33 = migrateWorld(withTrade);
-assert.ok(migratedV33);
-assert.equal(migratedV33.version, 44);
-assert.equal(migratedV33.trade?.shipmentsCompleted, 2, "comércio guardado é preservado");
-const invalidTrade = JSON.parse(JSON.stringify(migratedV32)) as Record<string, unknown>;
-invalidTrade.trade = { lastDepartureDay: -1, shipmentsCompleted: "muitas" };
-assert.equal(migrateWorld(invalidTrade)?.trade, undefined, "registro inválido de comércio é descartado");
-assert.equal(migrateWorld(migratedV32)?.trade, undefined, "save v32 sem comércio segue sem comércio");
+// Migração v32 (Fase A): save antigo não migra — migrateWorld retorna null.
+const legacyV32 = createWorld(4242);
+(legacyV32 as { version: number }).version = 32;
+assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV32))), null, "save v32 não migra");
 // Sem segunda cidade não há comércio.
 const noCityWorld = createWorld();
 noCityWorld.day = 407;
 advanceTrade(noCityWorld, () => {});
 assert.equal(noCityWorld.trade, undefined, "sem segunda cidade o barco não existe");
-// Viagem completa: partida no dia 407 (limpo, seed padrão), chegada no 408.
+// Viagem completa (Fase A, kit): partida no dia 407 (limpo, seed padrão),
+// chegada no 408. No kit, a única exportação para a industrial é a energia
+// da usina (comida/madeira/pedra/pão não estão no catálogo) e nenhuma receita
+// do kit consome minério/carvão/metal — então o barco volta sem importação.
 const tradeWorld = createWorld();
 tradeWorld.secondCity = {
   id: "segunda-cidade",
@@ -4815,34 +3887,21 @@ tradeWorld.secondCity = {
   treasury: 0, taxCollectedTotal: 0, electionsHeld: 0, productionStock: {}, salesRevenueTotal: 0, tradeDemand: {}, specializationSinceDay: 400, specializationChanges: 0, specializationTransitionCostTotal: 0,
 };
 tradeWorld.day = 407;
-const tradeFundicao = tradeWorld.factories.find((factory) => factory.id === "fundicao")!;
-const tradeComponentes = tradeWorld.factories.find((factory) => factory.id === "componentes")!;
-const tradeEnergia = tradeWorld.factories.find((factory) => factory.id === "energia")!;
-tradeFundicao.inventory.metal = 20;
-tradeFundicao.inventory.ore = 0;
-tradeComponentes.inventory.components = 20;
-tradeComponentes.inventory.metal = 0;
-tradeEnergia.inventory.energy = 20;
-tradeEnergia.inventory.coal = 0;
-const fundicaoMoneyBefore = tradeFundicao.money;
-const componentesMoneyBefore = tradeComponentes.money;
-const energiaMoneyBefore = tradeEnergia.money;
+const tradeUsina = tradeWorld.factories.find((factory) => factory.id === "usina")!;
+tradeUsina.inventory.energy = 20;
+const usinaMoneyBefore = tradeUsina.money;
 const tradeLog: string[] = [];
 advanceTrade(tradeWorld, (message) => tradeLog.push(message));
 assert.ok(tradeWorld.trade?.inTransit, "barco partiu no dia da semana");
 assert.equal(tradeWorld.trade!.lastDepartureDay, 407);
-assert.equal(tradeFundicao.inventory.metal, 6, "14 de metal embarcaram, 6 de reserva ficaram");
-assert.equal(tradeComponentes.inventory.components, 10, "10 componentes embarcaram");
-assert.equal(tradeEnergia.inventory.energy, 20, "sem capacidade para a energia");
-assert.equal(tradeFundicao.money, fundicaoMoneyBefore - 144, "fundição pagou 8 minérios na partida");
-assert.equal(tradeEnergia.money, energiaMoneyBefore - 112, "energia pagou 8 carvões na partida");
-assert.equal(tradeComponentes.money, componentesMoneyBefore - 424, "componentes pagou 8 metais na partida");
+assert.equal(tradeUsina.inventory.energy, 6, "14 de energia embarcaram, 6 de reserva ficaram");
+assert.equal(tradeUsina.money, usinaMoneyBefore, "sem importação, nada é pago na partida");
 assert.ok(tradeLog.some((message) => message.includes("partiu para Porto das Gaivotas")));
 const tradeShipment = tradeWorld.trade!.inTransit!;
 assert.equal(tradeShipment.arrivalDay, 407 + tripDaysFor(weatherForDay(407, tradeWorld.seed)),
   "prazo de 1 dia com tempo limpo na partida");
-assert.equal(tradeShipment.exportRevenue, 1316, "14×48 + 10×79 = 1462 − 146 de tarifa");
-assert.equal(tradeShipment.importCost, 680);
+assert.equal(tradeShipment.exportRevenue, 139, "14×11 = 154 − 15 de tarifa");
+assert.equal(tradeShipment.importCost, 0, "kit não importa nada (nenhuma receita consome minério/carvão/metal)");
 const moneyBeforeSettle = tradeWorld.factories.reduce((sum, factory) => sum + factory.money, 0);
 tradeWorld.day = tradeShipment.arrivalDay;
 const settleLog: string[] = [];
@@ -4851,24 +3910,22 @@ assert.equal(tradeWorld.trade!.inTransit, undefined, "barco chegou e descarregou
 assert.equal(tradeWorld.trade!.shipmentsCompleted, 1);
 assert.equal(tradeWorld.trade!.lastArrivalDay, tradeShipment.arrivalDay,
   "chegada registrada para o barco visual voltar no dia seguinte (v0.49.0)");
-assert.equal(tradeWorld.trade!.unitsExported, 24);
-assert.equal(tradeWorld.trade!.unitsImported, 24, "8 minérios + 8 carvões + 8 metais entregues");
-assert.equal(tradeWorld.trade!.exportRevenueTotal, 1316);
-assert.equal(tradeWorld.trade!.importCostTotal, 680);
-assert.equal(tradeFundicao.inventory.ore, 8, "minério importado no estoque da fundição");
-assert.equal(tradeEnergia.inventory.coal, 8);
-assert.equal(tradeComponentes.inventory.metal, 8);
-assert.equal(tradeWorld.factories.reduce((sum, factory) => sum + factory.money, 0) - moneyBeforeSettle, 1316,
-  "receita líquida creditada às fornecedoras na chegada");
+assert.equal(tradeWorld.trade!.unitsExported, 14);
+assert.equal(tradeWorld.trade!.unitsImported, 0, "sem importação no kit");
+assert.equal(tradeWorld.trade!.exportRevenueTotal, 139);
+assert.equal(tradeWorld.trade!.importCostTotal, 0);
+assert.equal(tradeUsina.inventory.energy, 6, "energia segue em 6 após a chegada");
+assert.equal(tradeWorld.factories.reduce((sum, factory) => sum + factory.money, 0) - moneyBeforeSettle, 139,
+  "receita líquida creditada à usina na chegada");
 assert.ok(settleLog.some((message) => message.includes("voltou de Porto das Gaivotas")));
-assert.deepEqual(tradeWorld.secondCity!.productionStock, { ore: 6, coal: 4, metal: 0 },
-  "estoque regional após a partida: 14−8 minério, 12−8 carvão, 8−8 metal");
-assert.equal(tradeWorld.secondCity!.treasury, 616,
-  "povoado recebe o valor dos insumos vendidos na chegada (8×16 + 8×13 + 8×48), sem a tarifa");
-assert.equal(tradeWorld.secondCity!.salesRevenueTotal, 616, "vendas do povoado registradas");
-// Estoque regional limita a importação (v0.47.0): povoado turístico só
-// produz 4 minérios e 4 carvões por semana — o barco volta com 4 de cada,
-// mesmo com dinheiro e demanda para 8, e sem metal (a turística não vende).
+assert.deepEqual(tradeWorld.secondCity!.productionStock, { ore: 14, coal: 12, metal: 8 },
+  "estoque regional após a partida: produção semanal industrial, sem venda (kit não compra)");
+assert.equal(tradeWorld.secondCity!.treasury, 0,
+  "povoado não vendeu nada: tesouraria não cresce sem importação");
+assert.equal(tradeWorld.secondCity!.salesRevenueTotal, 0, "vendas do povoado registradas");
+// Turística compra móveis: a oficina exporta gadgets (×1,3) e o barco volta
+// sem importação — o estoque regional (4 minérios + 4 carvões) fica intacto
+// porque nenhuma receita do kit consome minério ou carvão.
 const stockWorld = createWorld();
 stockWorld.secondCity = {
   id: "segunda-cidade", name: "Porto das Gaivotas", specialization: "turistica",
@@ -4877,23 +3934,21 @@ stockWorld.secondCity = {
   treasury: 0, taxCollectedTotal: 0, electionsHeld: 0, productionStock: {}, salesRevenueTotal: 0, tradeDemand: {}, specializationSinceDay: 400, specializationChanges: 0, specializationTransitionCostTotal: 0,
 };
 stockWorld.day = 407;
-stockWorld.factories.find((factory) => factory.id === "fundicao")!.inventory.metal = 20;
-stockWorld.factories.find((factory) => factory.id === "fundicao")!.inventory.ore = 0;
-stockWorld.factories.find((factory) => factory.id === "componentes")!.inventory.components = 20;
-stockWorld.factories.find((factory) => factory.id === "componentes")!.inventory.metal = 0;
-stockWorld.factories.find((factory) => factory.id === "energia")!.inventory.energy = 20;
-stockWorld.factories.find((factory) => factory.id === "energia")!.inventory.coal = 0;
+const stockOficina = stockWorld.factories.find((factory) => factory.id === "oficina")!;
+stockOficina.inventory.gadgets = 20;
 advanceTrade(stockWorld, () => {});
-assert.ok(stockWorld.trade?.inTransit, "barco parte com estoque turístico");
-assert.deepEqual(stockWorld.trade!.inTransit!.imports.map((lot) => `${lot.item}:${lot.units}`),
-  ["ore:4", "coal:4"], "importação limitada à produção semanal do povoado");
-assert.deepEqual(stockWorld.secondCity!.productionStock, { ore: 0, coal: 0 }, "estoque embarcado sai do povoado");
+assert.ok(stockWorld.trade?.inTransit, "barco parte com os móveis da oficina");
+assert.deepEqual(stockWorld.trade!.inTransit!.exports.map((lot) => `${lot.factoryId}:${lot.item}:${lot.units}`),
+  ["oficina:gadgets:14"], "14 móveis embarcam (20 − 6 de reserva)");
+assert.deepEqual(stockWorld.trade!.inTransit!.imports, [], "kit não importa nada");
+assert.equal(stockWorld.trade!.inTransit!.exportRevenue, 1890, "14×150 = 2100 − 210 de tarifa");
+assert.deepEqual(stockWorld.secondCity!.productionStock, { ore: 4, coal: 4 }, "estoque turístico intacto sem comprador");
 stockWorld.day = stockWorld.trade!.inTransit!.arrivalDay;
 advanceTrade(stockWorld, () => {});
 assert.equal(stockWorld.trade!.shipmentsCompleted, 1, "barco turístico completou a viagem");
-assert.equal(stockWorld.secondCity!.treasury, 152, "tesouraria do povoado: 4×22 minério + 4×16 carvão");
-assert.equal(stockWorld.secondCity!.salesRevenueTotal, 152, "vendas turísticas registradas");
-assert.equal(stockWorld.factories.find((factory) => factory.id === "fundicao")!.inventory.ore, 4, "4 minérios entregues à fundição");
+assert.equal(stockWorld.secondCity!.treasury, 0, "tesouraria do povoado: nada vendido ao kit");
+assert.equal(stockWorld.secondCity!.salesRevenueTotal, 0, "vendas turísticas registradas");
+assert.equal(stockWorld.factories.find((factory) => factory.id === "oficina")!.inventory.gadgets, 6, "14 móveis entregues, 6 de reserva");
 // Atraso pela chuva: dia 435 é chuva (0,67) e dia de partida — chega no 437.
 const rainWorld = createWorld();
 rainWorld.secondCity = {
@@ -4909,7 +3964,7 @@ rainWorld.secondCity = {
   treasury: 0, taxCollectedTotal: 0, electionsHeld: 0, productionStock: {}, salesRevenueTotal: 0, tradeDemand: {}, specializationSinceDay: 400, specializationChanges: 0, specializationTransitionCostTotal: 0,
 };
 rainWorld.day = 435;
-rainWorld.factories.find((factory) => factory.id === "fundicao")!.inventory.metal = 20;
+rainWorld.factories.find((factory) => factory.id === "usina")!.inventory.energy = 20;
 advanceTrade(rainWorld, () => {});
 assert.ok(rainWorld.trade?.inTransit, "barco partiu mesmo com chuva");
 assert.equal(rainWorld.trade!.inTransit!.delayed, true, "chuva na partida atrasa");
@@ -4951,10 +4006,11 @@ stormWorld.secondCity = {
   migrantsOut: 2, births: 0, mayorName: "Alice", mayorSinceDay: 400,
   treasury: 0, taxCollectedTotal: 0, electionsHeld: 0, productionStock: {}, salesRevenueTotal: 0, tradeDemand: {}, specializationSinceDay: 400, specializationChanges: 0, specializationTransitionCostTotal: 0,
 };
-const stormFundicao = stormWorld.factories.find((factory) => factory.id === "fundicao")!;
-stormFundicao.inventory.ore = 0;
-const stormExport = [{ factoryId: "fundicao", item: "metal" as ItemId, units: 10, unitPrice: 48 }];
-const stormImport = [{ factoryId: "fundicao", item: "ore" as ItemId, units: 25, unitPrice: 16 }];
+const stormUsina = stormWorld.factories.find((factory) => factory.id === "usina")!;
+const stormPadaria = stormWorld.factories.find((factory) => factory.id === "padaria")!;
+stormPadaria.inventory.comida = 0;
+const stormExport = [{ factoryId: "usina", item: "energy" as ItemId, units: 10, unitPrice: 11 }];
+const stormImport = [{ factoryId: "padaria", item: "comida" as ItemId, units: 25, unitPrice: 6 }];
 stormWorld.trade = {
   lastDepartureDay: 407,
   inTransit: {
@@ -4966,7 +4022,7 @@ stormWorld.trade = {
     exports: stormExport,
     imports: stormImport,
     exportRevenue: exportRevenueFor(stormExport, true),
-    importCost: 25 * Math.round(16 * 1.1),
+    importCost: 25 * Math.round(6 * 1.1),
     tariffTotal: shipmentTariffFor(stormExport, stormImport, true),
     lostUnits: shipmentLostUnitsFor(stormExport, stormImport, true),
   },
@@ -4979,15 +4035,19 @@ stormWorld.trade = {
   lostUnitsTotal: 0,
 };
 stormWorld.day = 408;
-const stormMoneyBefore = stormFundicao.money;
+const stormMoneyBefore = stormUsina.money;
 advanceTrade(stormWorld, () => {});
-assert.equal(stormFundicao.money, stormMoneyBefore + 389, "tempestade: 9 metais vendidos, tarifa descontada");
-assert.equal(stormFundicao.inventory.ore, 23, "25 minérios − 2 perdidos no mar");
-assert.equal(stormWorld.trade!.lostUnitsTotal, 3, "1 do metal + 2 do minério");
+assert.equal(stormUsina.money, stormMoneyBefore + 89, "tempestade: 9 energias vendidas (10−1), tarifa descontada");
+assert.equal(stormPadaria.inventory.comida, 23, "25 comidas − 2 perdidas no mar");
+assert.equal(stormWorld.trade!.lostUnitsTotal, 3, "1 da energia + 2 da comida");
 assert.equal(stormWorld.trade!.shipmentsCompleted, 1);
-// Simulação longa com comércio: mundo fundado no dia 400, 8 dias de ticks
-// a partir do dia 406 — o barco parte no 407, chega no 408 e parte de novo
-// no 414.
+// Simulação longa com comércio (Fase C): mundo fundado no dia 400, 8 dias de
+// ticks a partir do dia 406. Correção da Fase C (achado da Fase A): o barco
+// NÃO partia na economia viva do kit porque o mercado local vendia o
+// excedente exportável antes da reserva de comércio (6) — a energia ficava
+// presa em ~4–5 pelo "keep 4" e os gadgets em ~1 pelo "keep 1". Com o keep
+// calibrado para 8 (> reserva 6), o excedente acima de 6 acumula e o barco
+// parte na primeira viagem semanal (dia 407).
 const longTradeWorld = createWorld();
 longTradeWorld.secondCity = {
   id: "segunda-cidade",
@@ -5002,9 +4062,31 @@ longTradeWorld.secondCity = {
   treasury: 0, taxCollectedTotal: 0, electionsHeld: 0, productionStock: {}, salesRevenueTotal: 0, tradeDemand: {}, specializationSinceDay: 400, specializationChanges: 0, specializationTransitionCostTotal: 0,
 };
 longTradeWorld.day = 406;
-for (let index = 0; index < 5760 * 8; index += 1) tickWorld(longTradeWorld);
-assert.ok(longTradeWorld.trade && longTradeWorld.trade.shipmentsCompleted >= 1,
-  "barco fez ao menos uma viagem em 8 dias");
+const longUsina = longTradeWorld.factories.find((factory) => factory.id === "usina")!;
+// O barco só parte com a segunda cidade ligada: no modelo final ela é
+// dormente (`SECOND_CITY_ENABLED = false`) — este teste exercita o
+// comércio de propósito, então liga a flag só aqui.
+setSecondCityEnabled(true);
+try {
+  for (let index = 0; index < 5760 * 8; index += 1) tickWorld(longTradeWorld);
+} finally {
+  setSecondCityEnabled(false);
+}
+assert.equal(longTradeWorld.trade?.shipmentsCompleted ?? 0, 1,
+  "com o keep calibrado (> reserva 6), o barco parte na viagem semanal do dia 407");
+assert.equal(longTradeWorld.trade?.inTransit?.departedDay, 414,
+  "segunda viagem semanal partiu no dia 414 (chega dia 415)");
+// Correção pós-revisão (teto semanal de energia, 100/semana): o estoque
+// da usina NÃO fica mais perto do keep 8 — a usina produz ~45/dia e a
+// cidade consome ~25/dia, então o excedente acumula no estoque em vez de
+// virar dinheiro na hora (superprodução estrutural, antes escondida pelo
+// comprador externo sem teto). O que o teto garante é a venda externa
+// limitada e a usina solvente (caixa acima dos R$ 800 iniciais).
+assert.ok((longTradeWorld.economy.externalSoldWeek.energy ?? 0) <= 100,
+  "venda externa de energia respeita o teto semanal de 100");
+assert.ok(longUsina.inventory.energy > 10,
+  "com o teto, o excedente de energia acumula no estoque da usina");
+assert.ok(longUsina.money > 800, "usina vendeu a energia no mercado local");
 assert.ok(longTradeWorld.factories.every((factory) => factory.money >= 0
   && Object.values(factory.inventory).every((amount) => amount >= 0)),
   "comércio não negativou dinheiro nem estoque");
@@ -5016,7 +4098,7 @@ assert.deepEqual(settlementBoatAnchor(), { x: 238, z: 60 }, "âncora na ponta do
 // Rota: do barco ancorado no píer principal ao povoado, sem cruzar a caixa
 // de praia da cidade nem a elipse de areia da Ilha da Gaivota.
 const route = boatRoute();
-assert.ok(Math.abs(route.from.x - pierLayout().boat.x) < 1e-9 && Math.abs(route.from.z - pierLayout().boat.z) < 1e-9,
+assert.ok(Math.abs(route.from.x - MAIN_PIER_ANCHOR.x) < 1e-9 && Math.abs(route.from.z - MAIN_PIER_ANCHOR.z) < 1e-9,
   "rota começa no barco ancorado no píer principal");
 assert.deepEqual(route.to, { x: 238, z: 60 }, "rota termina na âncora do povoado");
 const beachHalfX = (cityLayout.width + 7) / 2;
@@ -5087,21 +4169,10 @@ const samePointOutbound = boatHeadingOnRoute(0.5);
 let headingDiff = Math.abs(returnHeading - samePointOutbound) % (Math.PI * 2);
 if (headingDiff > Math.PI) headingDiff = Math.PI * 2 - headingDiff;
 assert.ok(Math.abs(headingDiff - Math.PI) < 1e-9, "volta aponta para o sentido oposto");
-// Migração v36→v37: comércio guardado é preservado, chegada guardada é
-// preservada e chegada inválida é descartada sem rejeitar o comércio.
-const withArrival = JSON.parse(JSON.stringify(migratedV33)) as Record<string, unknown>;
-(withArrival.trade as Record<string, unknown>).lastArrivalDay = 408;
-const migratedV36 = migrateWorld(withArrival);
-assert.ok(migratedV36);
-assert.equal(migratedV36.version, 44);
-assert.equal(migratedV36.trade?.lastArrivalDay, 408, "chegada guardada é preservada");
-const dirtyArrival = JSON.parse(JSON.stringify(migratedV33)) as Record<string, unknown>;
-(dirtyArrival.trade as Record<string, unknown>).lastArrivalDay = "ontem";
-assert.equal(migrateWorld(dirtyArrival)?.trade?.shipmentsCompleted, 2,
-  "chegada inválida não rejeita o comércio guardado");
-assert.equal(migrateWorld(dirtyArrival)?.trade?.lastArrivalDay, undefined, "chegada inválida é descartada");
-assert.equal(migrateWorld(migratedV33)?.trade?.lastArrivalDay, undefined,
-  "save v33 sem chegada segue sem chegada registrada");
+// Migração v36 (Fase A): save antigo não migra — migrateWorld retorna null.
+const legacyV36 = createWorld(4242);
+(legacyV36 as { version: number }).version = 36;
+assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV36))), null, "save v36 não migra");
 
 // Especialização dinâmica do povoado (v0.50.0, Fase 7, RF-27): a vocação
 // acompanha o que o povoado compra; revisão anual com margem de 10%.
@@ -5140,29 +4211,10 @@ assert.equal(shouldChangeSpecialization({ turistica: 26.1, industrial: 25 }, "in
 assert.equal(SPECIALIZATION_REVIEW_INTERVAL_DAYS, 365);
 assert.equal(SPECIALIZATION_MIN_DEMAND, 24);
 assert.equal(SPECIALIZATION_CHANGE_MARGIN, 1.1);
-// Migração v37→v38: segunda cidade ganha demanda do ciclo, dia da
-// especialização vigente e contador de mudanças; demanda guardada é
-// preservada e lixo é descartado sem rejeitar a cidade.
-const legacyV37 = JSON.parse(JSON.stringify(migratedV33)) as Record<string, unknown>;
-legacyV37.version = 37;
-legacyV37.secondCity = {
-  id: "segunda-cidade", name: "Porto das Gaivotas", specialization: "turistica",
-  foundedDay: 400, population: 3, founders: ["Alice", "Bruno"], houses: 1, migrantsIn: 1, migrantsOut: 4,
-};
-const migratedV38 = migrateWorld(legacyV37);
-assert.ok(migratedV38, "save v37 migra para v38");
-assert.equal(migratedV38.version, 44);
-assert.deepEqual(migratedV38.secondCity?.tradeDemand, {}, "save antigo começa sem demanda");
-assert.equal(migratedV38.secondCity?.specializationSinceDay, 400, "especialização vale desde a fundação");
-assert.equal(migratedV38.secondCity?.specializationChanges, 0, "nenhuma mudança no save antigo");
-const withDemand = JSON.parse(JSON.stringify(migratedV38)) as Record<string, unknown>;
-(withDemand.secondCity as Record<string, unknown>).tradeDemand = { turistica: 30, industrial: "muita", agricola: -5 };
-(withDemand.secondCity as Record<string, unknown>).specializationSinceDay = 500;
-(withDemand.secondCity as Record<string, unknown>).specializationChanges = 2;
-const migratedWithDemand = migrateWorld(withDemand);
-assert.deepEqual(migratedWithDemand?.secondCity?.tradeDemand, { turistica: 30 }, "só ponto válido é preservado");
-assert.equal(migratedWithDemand?.secondCity?.specializationSinceDay, 500);
-assert.equal(migratedWithDemand?.secondCity?.specializationChanges, 2);
+// Migração v37 (Fase A): save antigo não migra — migrateWorld retorna null.
+const legacyV37 = createWorld(4242);
+(legacyV37 as { version: number }).version = 37;
+assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV37))), null, "save v37 não migra");
 // Integração da mudança de vocação (v0.50.0, obra de transição v0.54.0):
 // um ano de comércio só de metal vira a vocação — o teste vive em
 // server/src/simulation/specializationTransition.test.ts (o arquivo
@@ -5241,38 +4293,10 @@ assert.equal(tieDecision.winner, voterVoteFor("Alice", tieDay, { industrial: 10,
 const clearDecision = specializationDecisionFor(["Alice", "Bob"], "Alice", 765, { industrial: 100 });
 assert.equal(clearDecision.winner, "industrial");
 assert.equal(clearDecision.mayorTiebreak, false);
-// Migração v38→v39: a segunda cidade ganha o último voto do conselho
-// (ausente no save antigo) e o total gasto em transições (zerado); voto
-// guardado é preservado e voto inválido é descartado sem rejeitar a cidade.
-const legacyV38 = JSON.parse(JSON.stringify(migratedV38)) as Record<string, unknown>;
-legacyV38.version = 38;
-legacyV38.secondCity = {
-  id: "segunda-cidade", name: "Porto das Gaivotas", specialization: "turistica",
-  foundedDay: 400, population: 3, founders: ["Alice", "Bruno"], houses: 1, migrantsIn: 1, migrantsOut: 4,
-};
-const migratedV39 = migrateWorld(legacyV38);
-assert.ok(migratedV39, "save v38 migra para v39");
-assert.equal(migratedV39.version, 44);
-assert.equal(migratedV39.secondCity?.lastSpecializationVote, undefined, "save antigo começa sem voto do conselho");
-assert.equal(migratedV39.secondCity?.specializationTransitionCostTotal, 0, "save antigo começa sem gasto de transição");
-const withVote = JSON.parse(JSON.stringify(migratedV39)) as Record<string, unknown>;
-(withVote.secondCity as Record<string, unknown>).lastSpecializationVote = {
-  day: 765, winner: "agricola", votes: { agricola: 2, industrial: 1 }, mayorTiebreak: true, costPaid: 200,
-};
-(withVote.secondCity as Record<string, unknown>).specializationTransitionCostTotal = 200;
-const migratedWithVote = migrateWorld(withVote);
-assert.deepEqual(migratedWithVote?.secondCity?.lastSpecializationVote,
-  { day: 765, winner: "agricola", votes: { agricola: 2, industrial: 1 }, mayorTiebreak: true, costPaid: 200 },
-  "voto do conselho guardado é preservado");
-assert.equal(migratedWithVote?.secondCity?.specializationTransitionCostTotal, 200);
-const withBadVote = JSON.parse(JSON.stringify(migratedV39)) as Record<string, unknown>;
-(withBadVote.secondCity as Record<string, unknown>).lastSpecializationVote = {
-  day: 0, winner: "espacial", votes: { agricola: "dois" }, mayorTiebreak: "sim", costPaid: -5,
-};
-const migratedWithBadVote = migrateWorld(withBadVote);
-assert.equal(migratedWithBadVote?.secondCity?.lastSpecializationVote, undefined,
-  "voto inválido é descartado sem rejeitar a cidade");
-// Integração: o conselho aprova a mudança mas a tesouraria não cobre os
+// Migração v38 (Fase A): save antigo não migra — migrateWorld retorna null.
+const legacyV38 = createWorld(4242);
+(legacyV38 as { version: number }).version = 38;
+assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV38))), null, "save v38 não migra");
 // R$ 250 (povoado de 3 moradores e 1 casa) — a vocação fica, o voto fica
 // registrado sem custo e há evento.
 const poorWorld = createWorld();

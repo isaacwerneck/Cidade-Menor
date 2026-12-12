@@ -172,6 +172,12 @@ export interface ViewOptions {
   showWorks: boolean;
   /** Camada de alertas (marcador sobre casa pedindo reforma ou com atraso). */
   showAlerts: boolean;
+  /** Camada de escassez (Fase F): marcador sobre a fábrica parada por
+   *  falta de material, com o item e o dia em que a falta começou. */
+  showShortage: boolean;
+  /** Camada de demanda de moradia (Fase F): marcador sobre a casa da
+   *  família que aguarda casa nova. */
+  showHousingDemand: boolean;
 }
 
 export const DEFAULT_VIEW_OPTIONS: ViewOptions = {
@@ -187,6 +193,8 @@ export const DEFAULT_VIEW_OPTIONS: ViewOptions = {
   showLandPrice: false,
   showWorks: false,
   showAlerts: false,
+  showShortage: false,
+  showHousingDemand: false,
 };
 
 export const GRAPHICS_QUALITY_LABELS: Record<GraphicsQuality, string> = {
@@ -264,5 +272,7 @@ export function normalizeViewOptions(input: unknown): ViewOptions {
     showLandPrice: asBoolean(record.showLandPrice, DEFAULT_VIEW_OPTIONS.showLandPrice),
     showWorks: asBoolean(record.showWorks, DEFAULT_VIEW_OPTIONS.showWorks),
     showAlerts: asBoolean(record.showAlerts, DEFAULT_VIEW_OPTIONS.showAlerts),
+    showShortage: asBoolean(record.showShortage, DEFAULT_VIEW_OPTIONS.showShortage),
+    showHousingDemand: asBoolean(record.showHousingDemand, DEFAULT_VIEW_OPTIONS.showHousingDemand),
   };
 }

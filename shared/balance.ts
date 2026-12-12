@@ -8,9 +8,12 @@
 // totais de comércio nunca negativos. O resumo também serve de base para
 // um futuro painel de balanceamento no HUD — por enquanto alimenta o
 // relatório noturno.
-import { houseCapacityFor, isHouseBuilt, RENOVATION_THRESHOLD } from "./housing";
+import { houseCapacityFor, isHouseBuilt, PROJECT_SPECS, PROJECT_STAGES, RENOVATION_THRESHOLD } from "./housing";
 import { SECOND_CITY_HOUSE_CAPACITY, SECOND_CITY_MAX_HOUSES } from "./secondCity";
-import type { WorldState } from "./types";
+import { BASE_PRICES, HAUL_LOAD, PRICE_BAND, totalCityMoney } from "./economy";
+import { isInsideLotBuilding } from "./layout";
+import { MIN_PAIR_DISTANCE_M } from "./navigation";
+import type { ItemId, WorldState } from "./types";
 
 export interface BalanceSummary {
   seed: number;
@@ -50,6 +53,32 @@ export interface BalanceSummary {
   tradeUnitsExported: number;
   tradeUnitsImported: number;
   tradeRevenue: number;
+  /** Economia visível (Fase C): escassez ativa, o que mais vendeu na semana. */
+  shortagesActive: number;
+  topSellerWeek: string;
+  /** Dinheiro total da cidade e o que entrou/saiu dela (Fase C). */
+  totalMoney: number;
+  externalIn: number;
+  externalOut: number;
+  /** Transportadores a pé com carga neste instante. */
+  carriersNow: number;
+  /** Crescimento por demanda (Fase D): obras ativas, demandas aguardando,
+   *  matérias da faculdade abertas e formandos. */
+  projectsActive: number;
+  demandsWaiting: number;
+  collegeOpenSubjects: number;
+  collegeGraduates: number;
+  /** Invariantes novos (Fase F, plano §9): famílias sem casa construída,
+   *  necessidades de moradia há +90 dias sem demanda registrada, menor
+   *  distância entre pessoas fora de casa e pessoas dentro de footprint
+   *  de prédio (só em mundos com ticks — ver `positionViolationsFor`). */
+  familiesWithoutHouse: number;
+  staleHousingNeeds: number;
+  minPairDistanceM: number;
+  residentsInsideBuildings: number;
+  /** Fundo municipal (Fase F): saldo do fundo e subsídios pagos. */
+  municipalFund: number;
+  publicSubsidyTotal: number;
 }
 
 export function balanceSummaryFor(world: WorldState, days: number): BalanceSummary {
@@ -67,6 +96,23 @@ export function balanceSummaryFor(world: WorldState, days: number): BalanceSumma
   }
   const builtHouses = world.houses.filter((house) => isHouseBuilt(house));
   const city = world.secondCity;
+  const economy = world.economy;
+  const growth = world.growth;
+  const sales = Object.entries(economy?.weeklySales ?? {}) as [ItemId, number][];
+  sales.sort((a, b) => b[1] - a[1]);
+  const builtHouseIds = new Set(builtHouses.map((house) => house.id));
+  const familiesWithoutHouse = aliveResidents.filter(
+    (resident) => !builtHouseIds.has(resident.homeId),
+  ).length;
+  // Necessidades de moradia há +90 dias sem demanda registrada (Fase D,
+  // §7 — a rede de segurança do invariante, agora no resumo da varredura).
+  const staleHousingNeeds = growth
+    ? Object.entries(growth.housingNeedSince).filter(([key, sinceDay]) =>
+      days - sinceDay > 90
+      && !growth.demands.some((demand) => demand.key === key && demand.status !== "atendida"),
+    ).length
+    : 0;
+  const positions = positionSummaryFor(world);
   return {
     seed: world.seed,
     days,
@@ -104,7 +150,66 @@ export function balanceSummaryFor(world: WorldState, days: number): BalanceSumma
     tradeUnitsExported: world.trade?.unitsExported ?? 0,
     tradeUnitsImported: world.trade?.unitsImported ?? 0,
     tradeRevenue: world.trade?.exportRevenueTotal ?? 0,
+    shortagesActive: economy?.shortages.length ?? 0,
+    topSellerWeek: sales.length > 0 && sales[0][1] > 0 ? `${sales[0][0]} (${sales[0][1]})` : "nenhum",
+    totalMoney: totalCityMoney(world),
+    externalIn: economy?.externalIn ?? 0,
+    externalOut: economy?.externalOut ?? 0,
+    carriersNow: world.residents.filter((resident) => resident.alive && resident.carrying).length,
+    projectsActive: world.growth?.projects.filter((project) => project.stageIndex < PROJECT_STAGES.length).length ?? 0,
+    demandsWaiting: world.growth?.demands.filter((demand) => demand.status !== "atendida").length ?? 0,
+    collegeOpenSubjects: Object.keys(world.growth?.college.teachers ?? {}).length,
+    collegeGraduates: Object.keys(world.growth?.college.graduates ?? {}).length,
+    familiesWithoutHouse,
+    staleHousingNeeds,
+    minPairDistanceM: positions.minPairDistanceM,
+    residentsInsideBuildings: positions.residentsInsideBuildings,
+    municipalFund: economy?.municipalFund ?? 0,
+    publicSubsidyTotal: economy?.publicSubsidyTotal ?? 0,
   };
+}
+
+/**
+ * Resumo das posições (Fase F, plano §9): menor distância entre duas
+ * pessoas fora de casa e quantas estão dentro de footprint de prédio.
+ * Só faz sentido em mundo com ticks: o driver diário não move ninguém
+ * (as posições são a colocação inicial — dois membros da família no mesmo
+ * ponto da porta, casal que se mudou no mesmo ponto), então sem tick o
+ * resumo devolve "sem dados" (Infinity / 0) em vez de falso positivo.
+ */
+export function positionSummaryFor(world: WorldState): { minPairDistanceM: number; residentsInsideBuildings: number } {
+  if (world.tick <= 0) return { minPairDistanceM: Infinity, residentsInsideBuildings: 0 };
+  const outdoor = world.residents.filter(
+    (resident) => resident.alive && (resident.location === "city" || resident.location === "plaza"),
+  );
+  let minPairDistanceM = Infinity;
+  for (let i = 0; i < outdoor.length; i += 1) {
+    for (let j = i + 1; j < outdoor.length; j += 1) {
+      const distance = Math.hypot(
+        outdoor[i].position.x - outdoor[j].position.x,
+        outdoor[i].position.z - outdoor[j].position.z,
+      );
+      if (distance < minPairDistanceM) minPairDistanceM = distance;
+    }
+  }
+  const residentsInsideBuildings = outdoor.filter(
+    (resident) => isInsideLotBuilding(resident.position.x, resident.position.z),
+  ).length;
+  return { minPairDistanceM, residentsInsideBuildings };
+}
+
+/** Violações de posição (Fase F): zero sobreposição fora de casa. */
+export function positionViolationsFor(world: WorldState): string[] {
+  const violations: string[] = [];
+  if (world.tick <= 0) return violations;
+  const { minPairDistanceM, residentsInsideBuildings } = positionSummaryFor(world);
+  if (minPairDistanceM < MIN_PAIR_DISTANCE_M) {
+    violations.push(`duas pessoas a ${minPairDistanceM.toFixed(2)} m uma da outra (mínimo ${MIN_PAIR_DISTANCE_M} m)`);
+  }
+  if (residentsInsideBuildings > 0) {
+    violations.push(`${residentsInsideBuildings} pessoa(s) fora de casa dentro de footprint de prédio`);
+  }
+  return violations;
 }
 
 /** Invariantes que valem em qualquer corrida, em qualquer seed. */
@@ -154,6 +259,43 @@ export function balanceViolationsFor(world: WorldState, summary: BalanceSummary)
       }
     }
   }
+  // Invariantes do modelo final (Fase F, plano §9): uma casa por família —
+  // todo morador vivo mora numa casa construída (não em obra, não sem
+  // registro) — e nenhuma necessidade de moradia fica +90 dias sem demanda
+  // registrada (o critério da Fase D, agora cobrado na varredura).
+  // Nota honesta: "uma casa por família" aqui é "toda família tem teto",
+  // não "ninguém divide casa": o modelo permite que o casal jovem se mude
+  // para uma casa com vaga (advanceLife/pickMoveOutHouse) — a demanda por
+  // casa nova só nasce quando não há vaga nenhuma. Dividir a casa com
+  // vaga não é violação; ficar sem casa construída, sim.
+  const builtHouseIds = new Set(
+    world.houses.filter((house) => isHouseBuilt(house)).map((house) => house.id),
+  );
+  for (const resident of world.residents) {
+    if (resident.alive && !builtHouseIds.has(resident.homeId)) {
+      violations.push(`${resident.name} mora em ${resident.homeId || "(sem casa)"} — casa não construída ou sem registro`);
+    }
+  }
+  if (world.growth) {
+    for (const [key, sinceDay] of Object.entries(world.growth.housingNeedSince)) {
+      if (world.day - sinceDay > 90
+        && !world.growth.demands.some((demand) => demand.key === key && demand.status !== "atendida")) {
+        violations.push(`necessidade de moradia ${key} há ${world.day - sinceDay} dias sem demanda registrada`);
+      }
+    }
+  }
+  // Zero sobreposição (Fase B/Fase F): só vale em mundo com ticks — ver
+  // `positionSummaryFor` (o driver diário não move ninguém).
+  violations.push(...positionViolationsFor(world));
+  // Fundo municipal (Fase F): nunca negativo; subsídio nunca negativo.
+  if (world.economy) {
+    if (!Number.isFinite(world.economy.municipalFund) || world.economy.municipalFund < 0) {
+      violations.push(`fundo municipal negativo: R$ ${world.economy.municipalFund}`);
+    }
+    if (!Number.isFinite(world.economy.publicSubsidyTotal) || world.economy.publicSubsidyTotal < 0) {
+      violations.push(`subsídio público negativo: R$ ${world.economy.publicSubsidyTotal}`);
+    }
+  }
   const city = world.secondCity;
   if (city) {
     if (!Number.isFinite(city.treasury) || city.treasury < 0) {
@@ -176,6 +318,80 @@ export function balanceViolationsFor(world: WorldState, summary: BalanceSummary)
       if (!Number.isFinite(value) || value < 0) violations.push(`comércio com ${field} = ${value}`);
     }
   }
+  // Invariantes da economia visível (Fase C, plano §6): preço sempre dentro
+  // de ±30% do base; escassez sempre com causa; carga dentro do limite;
+  // dinheiro total nunca acima da base + o que entrou de fora (o resto é
+  // transferência interna — sem "dinheiro do nada").
+  const economy = world.economy;
+  if (economy) {
+    for (const [item, price] of Object.entries(economy.prices)) {
+      const base = BASE_PRICES[item as ItemId];
+      // Os limites são arredondados como o preço: base R$ 9 dá teto R$ 12
+      // (9 × 1,3 = 11,7 → 12), não 11,7 — sem isso o teto exato vira falso positivo.
+      if (!Number.isFinite(price)
+        || price < Math.round(base * (1 - PRICE_BAND))
+        || price > Math.round(base * (1 + PRICE_BAND))) {
+        violations.push(`preço de ${item} fora do teto de ±30%: R$ ${price} (base R$ ${base})`);
+      }
+    }
+    for (const shortage of economy.shortages) {
+      if (!shortage.cause || shortage.cause.length < 5) {
+        violations.push(`escassez de ${shortage.item} sem causa registrada`);
+      }
+    }
+    for (const pending of economy.importsInTransit) {
+      if (pending.arriveDay < world.day) {
+        violations.push(`importação de ${pending.item} vencida sem chegar (dia ${pending.arriveDay})`);
+      }
+    }
+    if (economy.moneyBaselineTotal !== undefined) {
+      const total = totalCityMoney(world);
+      if (total > economy.moneyBaselineTotal + economy.externalIn + 0.01) {
+        violations.push(`dinheiro total R$ ${Math.round(total)} acima da base R$ ${Math.round(economy.moneyBaselineTotal)} + entradas R$ ${Math.round(economy.externalIn)}`);
+      }
+    }
+  }
+  for (const resident of world.residents) {
+    if (resident.alive && resident.carrying) {
+      if (resident.carrying.amount <= 0 || resident.carrying.amount > HAUL_LOAD) {
+        violations.push(`${resident.name} carregando ${resident.carrying.amount} ${resident.carrying.item}`);
+      }
+      if (!resident.haulTargetId) violations.push(`${resident.name} carregando sem destino`);
+    }
+  }
+  // Invariantes do crescimento por demanda (Fase D, plano §7): a obra nunca
+  // consome mais material do que a especificação; demanda "em obra" tem
+  // que ter um projeto ativo correspondente; obra entregue não fica ativa.
+  const growth = world.growth;
+  if (growth) {
+    for (const project of growth.projects) {
+      const spec = PROJECT_SPECS[project.kind];
+      if (!spec) {
+        violations.push(`obra ${project.id} com tipo desconhecido: ${project.kind}`);
+        continue;
+      }
+      if (project.stageIndex < 0 || project.stageIndex > PROJECT_STAGES.length) {
+        violations.push(`obra ${project.id} com etapa ${project.stageIndex} fora de 0–${PROJECT_STAGES.length}`);
+      }
+      if (project.materialPaid.madeira > spec.material.madeira
+        || project.materialPaid.pedra > spec.material.pedra) {
+        violations.push(`obra ${project.id} consumiu mais material que a especificação (${project.materialPaid.madeira} madeira / ${project.materialPaid.pedra} pedra)`);
+      }
+      if (project.materialPaid.madeira < 0 || project.materialPaid.pedra < 0) {
+        violations.push(`obra ${project.id} com material pago negativo`);
+      }
+    }
+    for (const demand of growth.demands) {
+      if (demand.status === "em-obra") {
+        const project = demand.projectId
+          ? growth.projects.find((item) => item.id === demand.projectId)
+          : undefined;
+        if (!project || project.stageIndex >= PROJECT_STAGES.length) {
+          violations.push(`demanda ${demand.label} marcada "em obra" sem projeto ativo`);
+        }
+      }
+    }
+  }
   if (summary.alive <= 0) violations.push("cidade sem nenhum morador vivo");
   return violations;
 }
@@ -188,6 +404,9 @@ export function formatBalanceSummary(summary: BalanceSummary): string {
   return `seed ${summary.seed} · ${summary.days}d · vivos ${summary.alive} · nascimentos ${summary.births} · mortes ${summary.dead} · migrantes ${summary.migrated} · ` +
     `dinheiro moradores R$ ${Math.round(summary.totalResidentMoney)} · fábricas R$ ${Math.round(summary.totalFactoryMoney)} · ` +
     `empregados ${summary.employed} / desempregados ${summary.unemployed} · casas ${summary.housesBuilt} (+${summary.housesUnderConstruction} em obra, ${summary.housesNeedingRenovation} p/ reforma) · ` +
+    `crescimento: ${summary.projectsActive} obra(s) ativa(s) · ${summary.demandsWaiting} demanda(s) aguardando · faculdade ${summary.collegeOpenSubjects} matéria(s) aberta(s) · ${summary.collegeGraduates} formando(s) · ` +
+    `famílias sem casa construída ${summary.familiesWithoutHouse} · necessidades +90d sem demanda ${summary.staleHousingNeeds} · menor distância ${Number.isFinite(summary.minPairDistanceM) ? `${summary.minPairDistanceM.toFixed(2)} m` : "sem ticks"} · dentro de prédio ${summary.residentsInsideBuildings} · fundo municipal R$ ${Math.round(summary.municipalFund)} (subsídios R$ ${Math.round(summary.publicSubsidyTotal)}) · ` +
     `atrasos aluguel R$ ${Math.round(summary.totalRentArrears)} / condomínio R$ ${Math.round(summary.totalCondoArrears)} / financiamento R$ ${Math.round(summary.totalFinancingArrears)} · ` +
-    `comércio ${summary.tradeShipments} viagens (${summary.tradeUnitsExported} exp. / ${summary.tradeUnitsImported} imp., receita R$ ${Math.round(summary.tradeRevenue)}) · ${city}`;
+    `comércio ${summary.tradeShipments} viagens (${summary.tradeUnitsExported} exp. / ${summary.tradeUnitsImported} imp., receita R$ ${Math.round(summary.tradeRevenue)}) · ` +
+    `economia: ${summary.shortagesActive} escassez ativa · mais vendido na semana ${summary.topSellerWeek} · dinheiro total R$ ${Math.round(summary.totalMoney)} (entrou R$ ${Math.round(summary.externalIn)} / saiu R$ ${Math.round(summary.externalOut)}) · ${summary.carriersNow} carregando · ${city}`;
 }

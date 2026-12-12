@@ -1,5 +1,119 @@
 # Backlog
 
+## Modelo final (a partir da v0.66.0 — docs/PLANO-FINAL.md)
+
+O mundo v0.x era protótipo de teste; o modelo final recomeça do zero (save v1,
+escala única 1u = 1 m, kit inicial de 20 pessoas). O quadro antigo (Fases 0–7,
+v0.x) continua abaixo como histórico — não é mais o plano de trabalho.
+
+- [x] **Fase A — Fundação técnica do modelo final (v0.66.0):** escala única
+  1u = 1 m (`METERS_PER_UNIT = 1`, camada macro de 100 m só para o mapa-múndi);
+  layout em grade de ruas reescrito (12 ruas nomeadas, 7 casas, 10 edifícios do
+  kit, 6 lotes vazios, praça central, 3 sítios de recurso); `createWorld`
+  reescrito gerando só o kit (20 pessoas, 7 famílias, 17 trabalhadores,
+  ≤3 habilidades por pessoa); save v1 sem migração de saves antigos
+  (v3–v44 rejeitados); docs (RF-01/RF-23/RF-25, este quadro,
+  MUNDO-E-ESCALA.md e RELATORIO-MODELO-FINAL.md). Testes de aceitação em
+  `server/src/simulation/world.test.ts` (seção de aceitação da Fase A) +
+  suíte completa de 10 arquivos passando. Detalhe e limitações em
+  `docs/RELATORIO-MODELO-FINAL.md`. Pendente de confirmação do Isaac: a
+  composição exata das 7 famílias (§11.2 do plano) — definida nesta fase
+  como proposta e registrada no relatório.
+- [x] **Fase B — Ruas, calçadas e circulação a pé (v1.0.0):** ruas/calçadas como dados
+  (A* em grade de 0,5 m, custo menor na calçada/rua, miolo de lote proibido);
+  colisão pessoa–pessoa (raio 0,35–0,45 m, separação suave até 0,8 m, fila de
+  verdade por vaga); entrar/sair de verdade pela porta (`location` dentro/fora
+  + `insideId`, fade de ~400 ms no cliente); pontos de espera e encontro
+  (praça com caminhos internos em cruz, fila do mercado/padaria/escola com
+  vagas marcadas no chão); núcleo de ~400 × 300 m com lotes vazios visíveis
+  como terreno baldio. Testes de aceitação em
+  `server/src/simulation/phaseB.test.ts` (30 dias: menor distância 0,779 m,
+  0 dentro de footprint, tick mais lento 50 ms) + suíte completa de 11 arquivos
+  passando. Detalhe e limitações em `docs/RELATORIO-MODELO-FINAL.md`. Preço da
+  loja é R$ 5 fixos (dinâmico é Fase C).
+- [x] **Fase C — Economia visível e viva (v1.1.0):** mercado com preço
+  dinâmico por oferta/demanda (teto de ±30%, preço de hoje no HUD + gráfico
+  de 30 dias), transporte a pé de material (lenhador leva 5 madeira à
+  oficina a 60% da velocidade, "voltando com 5 madeira"), escassez com
+  causa e recuperação (obra parada, padaria sem farinha, importação cara e
+  lenta), contas por família (renda/despesa da semana) e por empresa
+  (caixa, receita, despesa, folha) com dinheiro que nunca nasce do nada
+  (livro-caixa externo + invariante de conservação), calibragem do comércio
+  entre cidades (keep 8 > reserva 6 — o barco parte na viagem semanal) e
+  reserva da próxima obra do povoado antes dos serviços (poço começa com
+  R$ 180). Testes de aceitação em `server/src/simulation/phaseC.test.ts`
+  (corte de madeira 10 dias com recuperação, pão R$ 9 → R$ 12 → R$ 9, 30
+  dias sem violar invariante) + suíte completa de 13 arquivos passando.
+  Detalhe e limitações em `docs/RELATORIO-MODELO-FINAL.md`. Achado: a
+  oficina acumula R$ 100 mil+ em 30 dias com a demanda externa de gadgets —
+  calibragem para a Fase F.
+- [x] **Fase D — Crescimento: a cidade sai do kit (versão mantida 1.3.0):**
+  demanda que vira projeto (moradia, sala de escola, hospital, prefeitura,
+  faculdade, templo, delegacia, bombeiros); obra por etapas Fundação →
+  paredes → telhado → acabamento com material do estoque e dias de
+  pedreiro (casa 12 madeira/8 pedra, 9 dias, R$ 401; faculdade 20/20,
+  15 dias, R$ 735), obra parada com motivo e andaime visível; lotes
+  vazios ocupados na ordem e quarteirão novo de frente para rua existente
+  (grade A* recalculada); escola que cresce (12 alunos/sala, 2ª sala por
+  obra); faculdade blindada — 5 matérias, um professor por matéria, sem
+  professor não abre ("aguardando professor de X"); catálogo maior de
+  profissões como camada aditiva (`namedProfessionFor`, 11 ofícios);
+  cliente com `applyGrowthBuildings` e seção "Crescimento" no HUD.
+  Testes de aceitação em `server/src/simulation/phaseD.test.ts` (casal
+  novo → demanda → obra → entrega → mudança; faculdade 4/5; varredura
+  2 anos × 5 seeds: 25 vivos, 7 casas, 0 violações, 0 sem casa +90d sem
+  demanda) + suíte completa de 14 arquivos passando. Detalhe e
+  limitações em `docs/RELATORIO-MODELO-FINAL.md`. Matérias e limiar de
+  prefeitura pendentes de decisão do Isaac (§11.6–11.7); versão NÃO
+  baixada para 1.2.0 — a coordenadora resolve a numeração no push único.
+- [x] **Fase E — Personagens, roupas e cidade bonita (v1.3.0):** novo boneco
+  articulado com roupa de verdade (pivôs, proporções por idade, roupa como
+  camada com folga de 1,5 cm, cabelo-capacete, kit combinatório com herança
+  de traços, animação por idade/estado), casas modulares (4 telhados,
+  varanda, cerca, quintal), prédio com identidade (andares, sacadas,
+  janelas por unidade, placa, caixa d'água, antena), rua com vida
+  (hidrantes, faixas, árvores por espécie) e performance com geometria
+  compartilhada e LOD. Testes de aceitação em
+  `server/src/simulation/phaseE.test.ts` (clipping 0 violações, 20/20
+  assinaturas distintas, 30 dias com menor distância 0,785 m) + build e
+  typecheck passando; suíte completa com 3 falhas da Fase C em andamento
+  (ver relatório). Entregue antes da Fase D, como prevê o plano §10.
+  Detalhe e limitações em `docs/RELATORIO-MODELO-FINAL.md`. Frame real no
+  PC de referência (≥ 50 fps, 200 pessoas) e conferência visual do Isaac
+  seguem pendentes.
+- [x] **Fase F — Blindagem, balanceamento e HUD final (v1.4.0):** invariantes
+  novos em `shared/balance.ts` (uma casa por família, necessidade +90d sem
+  demanda, zero sobreposição, ninguém dentro de footprint, fundo nunca
+  negativo); varredura com crescimento (variante D: 730 dias × 5 seeds, 39
+  vivos, 21/23/16/19/19 casas, 16/17/11/15/14 demandas, 0 violações —
+  estendida de 2 para 5 seeds na correção pós-revisão, com `resetLots` em
+  `shared/layout.ts` desfazendo o vazamento da grade global entre mundos);
+  teto semanal de 12 gadgets (oficina R$ 109.620 → R$ 635 em 30 dias) e de
+  100 energia (usina solvente; excedente acumula no estoque —
+  superprodução estrutural ~45/dia vs ~25/dia de demanda, ver relatório);
+  segunda cidade e comércio desligados de verdade no modelo final
+  (`SECOND_CITY_ENABLED = false`, PLANO-FINAL §2.2/§13); fundo municipal com
+  repasse mensal (folha × 220 h × 1,1 — professor/médico pagos o mês
+  inteiro); loop de sono/vigília corrigido; história da cidade
+  (`world.milestones` — fundação, primeira casa, primeira turma, primeira
+  escassez, primeiro professor por matéria, marcos de população); HUD final
+  (painel de demandas, economia com fundo, inspetor de pessoa, eventos 12,
+  busca/filtros, seção de história) e camadas de escassez e demanda de
+  moradia; estresse de 500 pessoas (tick médio 62,5 ms, máx 154,2 ms em 1×;
+  montar 500 bonecos ~190 ms; triângulos 487.400 em baixa). Testes de
+  aceitação em `server/src/simulation/phaseF.test.ts` (15º arquivo do
+  `npm test`) + suíte completa de 15 arquivos passando. Detalhe e
+  limitações em `docs/RELATORIO-MODELO-FINAL.md`. Frame real no PC de
+  referência e conferência visual do Isaac seguem pendentes; 6× com 500
+  pessoas está acima do orçamento de tick (média 62,5 ms contra ~41,7 ms).
+  **O que o §9 verifica de fato:** as variantes A/D usam o driver diário
+  (`advanceDay`, sem ticks) — moradores sem salário, sem andar, aluguéis
+  com ~R$ 41–75 mil de atraso; o invariante cobrado é "nunca negativar",
+  não "ninguém deve nada". A variante D cobre crescimento com capital
+  semeado (R$ 600/adulto + 200 madeira/150 pedra) e 30 dias por ticks em
+  1 seed. Isso NÃO prova salários em dia em 2 anos, aluguéis sem atraso
+  em 2 anos, nem crescimento por demanda sem capital semeado.
+
 ## Funcionando
 - [x] Cidade 3D gerada por código
 - [x] Seis fábricas interdependentes

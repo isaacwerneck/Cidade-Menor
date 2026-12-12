@@ -3,31 +3,35 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ItemId, Resident, WorldState } from "../../../shared/types";
 import { createResidents, tickResidents } from "../agents/residents";
-import { createFactories, recipes, requiredProfessionFor, tickFactories } from "../factories/factories";
-import { tickMarket } from "../economy/market";
+import { createFactories, createServiceFactory, recipes, requiredProfessionFor, requiredSkillFor, tickFactories } from "../factories/factories";
+import { recordExternalIn, tickEconomy, tickMarket } from "../economy/market";
+import { createEconomyState, normalizeEconomyState } from "../../../shared/economy";
+import { normalizeMilestones, populationMilestonesCrossed, recordMilestone } from "../../../shared/history";
 import { generateProceduralWorld } from "../../../shared/procedural";
 import { dateFromAbsoluteDay, MONTH_NAMES, seasonForMonth } from "../../../shared/calendar";
 import {
-  ageFromBirthDay, applicationDueToday, birthDueToday, BIRTH_COOLDOWN_DAYS, BIRTH_MAX_AGE, BIRTH_MIN_AGE,
-  canEnrollHigherEd, canWork, educationLevelFor, EXAM_COOLDOWN_DAYS, examPassedAt, examScoreFor, examThresholdFor,
-  higherTrackForId, hiringWageFor, initialHealthForAge, isBirthday, isHigherEdCompleted, isShiftId,
-  lifespanForId, MAX_CHILDREN_PER_BIRTH_PARENT, MAX_HOUSEHOLD_SIZE, meetsProfessionRequirement, outfitCost, outfitForId,
+  ageFromBirthDay, applicationDueToday, appearanceForId, assignCollegeSubjects, birthDueToday, BIRTH_COOLDOWN_DAYS, BIRTH_MAX_AGE, BIRTH_MIN_AGE,
+  canEnrollHigherEd, canTeachCollegeSubject, canWork, COLLEGE_SUBJECT_LABELS, collegeWaitingLabel, educationLevelFor, EXAM_COOLDOWN_DAYS, examPassedAt, examScoreFor, examThresholdFor,
+  FACULDADE_COMPLETION_DAYS, higherTrackForId, hiringWageFor, inheritedAppearanceForId, initialHealthForAge, isBirthday, isHigherEdCompleted, isShiftId,
+  lifespanForId, MAX_CHILDREN_PER_BIRTH_PARENT, MAX_HOUSEHOLD_SIZE, meetsProfessionRequirement, openCollegeSubjects, normalizeOutfit, outfitCost, outfitForId,
   outfitNeedsReplacement, PARTNER_MAX_BIRTH_AGE, PEDREIRO_FORMALIZATION_RENOVATIONS, personalityForId, pickDatingPartner, pickHire, pickMoveOutHouse,
   PERFORMANCE_REVIEW_DAYS, performanceBandFor, performanceReviewFor, performanceScoreFor,
   presumedHigherEd, presumedOutfitWearDays, presumedPerformanceForId, presumedSchoolDays, professionFor, PROFESSION_LABELS,
-  professionTier, separationDueToday, sexForId, SHIFT_LABELS, shiftForId, shouldDieByAge, shouldMoveOut, stageForAge,
+  professionTier, SCHOOL_ROOM_CAPACITY, separationDueToday, sexForId, SHIFT_LABELS, shiftForId, shouldDieByAge, shouldMoveOut, stageForAge,
   wageAfterProfessionChange, wageForShift,
+  type SubjectId,
 } from "../../../shared/life";
-import { cityLayout, condominiumForUnitId, condominiumUnits, homeDoor, houseLotById, villageForUnitId, villageUnits } from "../../../shared/layout";
+import { cityLayout, homeDoor, homeInteriorSlot, houseLotById, lotById, lots, lotsAreDirty, nextEmptyLotForProject, renameLotForConstruction, resetLots } from "../../../shared/layout";
 import {
   canBuyAfterSale, canBuySecondHome, canBuyThirdHome, canFinanceSecondHome, canFinanceThirdHome, canStartFinancing, clampHouseCondition, CONDO_FEE_PER_MONTH, condoFeeFor, CONSTRUCTION_COOLDOWN_DAYS, constructionCostFor, constructionDurationForFloors,
-  constructionProgressFor, countOwnedHouses, createHouseRecord, createUnderConstructionHouseRecord, FINANCING_MAX_MISSED_INSTALLMENTS, financingTermsFor,
+  constructionProgressFor, countOwnedHouses, createGrowthState, createHouseRecord, createUnderConstructionHouseRecord, FINANCING_MAX_MISSED_INSTALLMENTS, financingTermsFor,
   hasFinancingArrears, houseCapacityFor, houseFloorsFor, houseKindFor, houseValueFor, isHouseBuilt, isHouseFinanced, isHouseUnderRenovation,
   HOUSE_CONDITION_FLOOR, houseDecayPerDayForId,
-  initialHouseConditionForId, missedInstallmentsFor, monthlyRentFor, pickRenovationBuilder, RENOVATION_THRESHOLD, rentShareFor, renovationConditionFor,
+  initialHouseConditionForId, missedInstallmentsFor, monthlyRentFor, normalizeGrowthState, pickProjectBuilder, pickRenovationBuilder, projectCostFor, projectProgressFor, PROJECT_LABOR_PER_DAY,
+  PROJECT_MATERIAL_PRICES, PROJECT_SPECS, PROJECT_STAGE_LABELS, PROJECT_STAGES, RENOVATION_THRESHOLD, rentShareFor, renovationConditionFor,
   renovationDurationFor, RENOVATION_LABOR_PER_DAY, renovationMaterialCostFor, renovationMaterialFor, saleDebtFor, saleDueToday, saleFeeFor,
   saleNetFor, SALE_MIN_OWNERSHIP_DAYS, secondHomePurchaseDueToday, thirdHomePurchaseDueToday,
-  type HouseRecord,
+  type ConstructionProject, type DemandKind, type GrowthState, type HouseRecord, type HousingDemand, type ProjectKind,
 } from "../../../shared/housing";
 import { generateTerrain, isValidTerrainSummary, terrainAt, terrainSummaryForSeed } from "../../../shared/terrain";
 import {
@@ -46,7 +50,7 @@ import {
   shouldChangeSpecialization, specializationDecisionFor,
   specializationForIsland, specializationReviewDueToday,
   specializationTransitionCompleteToday, specializationTransitionCostFor, specializationTransitionDurationFor, specializationVoteSummaryFor, totalTradeDemandFor,
-  SECOND_CITY_FOUNDERS_MIN, SECOND_CITY_OCCUPANCY_THRESHOLD, SECOND_CITY_PRESSURE_DAYS, SPECIALIZATION_MIN_DEMAND,
+  SECOND_CITY_ENABLED, SECOND_CITY_FOUNDERS_MIN, SECOND_CITY_OCCUPANCY_THRESHOLD, SECOND_CITY_PRESSURE_DAYS, SPECIALIZATION_MIN_DEMAND,
   SPECIALIZATION_TRANSITION_BASE_COST,
   SECOND_CITY_SPECIALIZATION_LABELS,
   type SettlementServiceId, type SettlementWorkId,
@@ -58,6 +62,7 @@ import {
   type TradeLot, type TradeShipment, type TradeState,
 } from "../../../shared/trade";
 import { weatherForDay } from "../../../shared/weather";
+import { collisionRadiusFor, rebuildNavigationGrid } from "../../../shared/navigation";
 import {
   examThresholdWithReputation, normalizeReputation, reputationAfter, reputationDeltaFor, reputationLabelFor,
 } from "../../../shared/reputation";
@@ -70,11 +75,9 @@ const clampHealth = (value: unknown, ageYears: number) =>
     ? Math.max(0, Math.min(100, value))
     : initialHealthForAge(ageYears);
 
-/** Rótulo curto de moradia para eventos/HUD (v0.28.0): "prédio 1", "vila 1a", "condomínio 1a" ou o número da casa. */
+/** Rótulo curto de moradia para eventos/HUD: no modelo final só há casas
+ *  numeradas ("casa-1" → "1"). */
 export function houseLabelFor(id: string): string {
-  if (id.startsWith("predio-")) return `prédio ${id.slice("predio-".length)}`;
-  if (id.startsWith("vila-")) return `vila ${id.slice("vila-".length)}`;
-  if (id.startsWith("cond-")) return `condomínio ${id.slice("cond-".length)}`;
   return id.replace("casa-", "");
 }
 
@@ -95,12 +98,22 @@ const MALE_NAMES = ["Arthur", "Bernardo", "Caetano", "Davi", "Elias", "Felipe", 
 const NEWBORN_COLORS = [0xff8fab, 0x64b5f6, 0xffb74d, 0x81c784, 0xba68c8, 0x4db6ac, 0xf06292, 0xffd54f];
 
 export function createWorld(seed = 20261211): WorldState {
+  // Mundo novo nasce com a grade do kit (correção pós-revisão da Fase F):
+  // os lotes são estado global de módulo — sem o reset, um segundo mundo
+  // no mesmo processo herdava os lotes consumidos do anterior (a varredura
+  // de 5 seeds esgotava a grade na 3ª seed; o reset do servidor também).
+  // A grade de navegação é reconstruída junto, para o A* ver o mapa novo
+  // — só quando a grade está suja (o rebuild custa ~480 mil células).
+  if (lotsAreDirty()) {
+    resetLots();
+    rebuildNavigationGrid();
+  }
   const terrain = terrainSummaryForSeed(seed);
   return {
-    version: 44,
+    version: 1,
     mode: "observer",
     seed,
-    layoutVersion: 2,
+    layoutVersion: 1,
     procedural: generateProceduralWorld(seed),
     terrain,
     tick: 0,
@@ -110,18 +123,23 @@ export function createWorld(seed = 20261211): WorldState {
     minuteOfDay: 7 * 60,
     paused: false,
     speed: 1,
-    residents: createResidents(),
+    residents: createResidents(seed),
     factories: createFactories(),
-    // v15 (Fase 3): conservação das casas — registro por casa do layout.
+    // Conservação das casas — registro por casa do layout (7 casas do kit).
     houses: cityLayout.houses.map((house) => createHouseRecord(house.id, 1)),
-    // v32 (Fase 7): segunda cidade ainda não fundada neste mundo novo.
+    // Segunda cidade ainda não fundada neste mundo novo.
     secondCity: undefined,
-    // v44 (Fase 7): pressão de fundação zerada — nenhum dia de aperto ainda.
+    // Pressão de fundação zerada — nenhum dia de aperto ainda.
     secondCityPressureDays: 0,
-    // v33 (Fase 7): comércio ainda não começou — o primeiro barco parte
-    // uma semana depois da fundação da segunda cidade.
+    // Comércio ainda não começou — adiado para depois da 1.4.0 (§13).
     trade: undefined,
-    events: [{ tick: 0, day: 1, time: "07:00", message: `Mundo criado com seed ${seed} — ilha de ${terrain.islandWidthKm}×${terrain.islandDepthKm} km, núcleo em planície. Modo observador.` }],
+    // Economia visível (Fase C): preços, vendas, escassez e livro-caixa.
+    economy: createEconomyState(1),
+    // Crescimento por demanda (Fase D): demandas, obras, faculdade e prédios.
+    growth: createGrowthState(),
+    // História da cidade (Fase F, §9.4): a fundação é o primeiro marco.
+    milestones: [{ day: 1, kind: "fundacao", label: "Cidade fundada — 20 pessoas, 7 famílias, 7 casas" }],
+    events: [{ tick: 0, day: 1, time: "07:00", message: `Mundo criado com seed ${seed} — kit inicial: 20 pessoas, 7 famílias, 7 casas, 9 locais de trabalho. Ilha de ${terrain.islandWidthKm}×${terrain.islandDepthKm} km. Modo observador.` }],
     startedAt: new Date().toISOString(),
   };
 }
@@ -377,42 +395,76 @@ function normalizeSecondCity(raw: unknown): WorldState["secondCity"] {
  * Nunca apaga a cidade: completa o que falta e preserva seed, pessoas,
  * fábricas, dinheiro e relógio. Retorna null apenas se o formato for inválido.
  */
+/** Migração do save v1 (modelo final, Fase A): só aceita saves do modelo
+ *  final. Saves antigos (v3–v44) não migram — loadWorld faz backup e cria
+ *  um mundo novo. Valida residentes/fábricas e normaliza só o relógio;
+ *  o resto do mundo v1 é usado como está. */
 export function migrateWorld(raw: unknown): WorldState | null {
   if (!raw || typeof raw !== "object") return null;
-  const parsed = raw as Partial<WorldState> & { residents?: Resident[] };
+  const parsed = raw as Partial<WorldState>;
+  if (parsed.version !== 1) return null;
   if (!Array.isArray(parsed.residents) || !Array.isArray(parsed.factories)) return null;
   if (!parsed.procedural || typeof parsed.seed !== "number") return null;
+  if (!parsed.residents.every((resident) => resident
+    && typeof resident.id === "string" && typeof resident.name === "string"
+    && typeof resident.homeId === "string")) return null;
+  if (!parsed.factories.every((factory) => factory
+    && typeof factory.id === "string" && typeof factory.name === "string"
+    && factory.inventory && typeof factory.inventory === "object")) return null;
 
   const day = typeof parsed.day === "number" && parsed.day >= 1 ? Math.floor(parsed.day) : 1;
   const date = dateFromAbsoluteDay(day);
-  const world: WorldState = {
+  // Fase B: saves v1 da Fase A não têm os campos de circulação — ganham
+  // padrão sem rejeitar o save: raio pela idade/id e `insideId` coerente
+  // com a location guardada (dentro de casa/trabalho/escola).
+  const residents = (parsed.residents as Resident[]).map((resident) => ({
+    ...resident,
+    // Fase E: saves sem aparência ganham a derivada do id (sem rejeitar o save).
+    appearance: resident.appearance ?? appearanceForId(resident.id),
+    // Correção pós-revisão (Fase F): saves de antes do kit da Fase E
+    // guardam o conjunto sem topKind/bottomKind/shoeKind/coat/hat/pattern
+    // — o HUD lia `undefined`. Os campos que faltam são derivados do id +
+    // geração; cor, estilo, qualidade e desgaste do save são preservados.
+    outfit: normalizeOutfit(resident.outfit, resident.id, {
+      ageYears: resident.ageYears,
+      hasJob: resident.jobFactoryId !== "",
+    }),
+    collisionRadius: typeof resident.collisionRadius === "number" && resident.collisionRadius > 0
+      ? resident.collisionRadius
+      : collisionRadiusFor(resident.id, resident.ageYears),
+    insideId: resident.insideId ?? (resident.location === "home"
+      ? resident.homeId
+      : resident.location === "factory" ? resident.jobFactoryId
+      : resident.location === "school" ? "escola" : undefined),
+    queueBuildingId: resident.queueBuildingId ?? undefined,
+    queueSlot: resident.queueSlot ?? undefined,
+    // Fase C: carga em trânsito não sobrevive ao save — quem estava
+    // carregando volta de mãos vazias (a carga volta ao estoque do sítio
+    // na próxima produção).
+    carrying: undefined,
+    haulTargetId: undefined,
+  }));
+  const factories = (parsed.factories as WorldState["factories"]).map((factory) => ({
+    ...factory,
+    payrollTotal: typeof factory.payrollTotal === "number" && factory.payrollTotal >= 0
+      ? factory.payrollTotal : 0,
+  }));
+  return {
     ...(parsed as WorldState),
-    version: 44,
-    // v32 (Fase 7): segunda cidade guardada é preservada quando válida;
-    // save antigo ou registro inválido começa sem segunda cidade (a
-    // fundação acontece pela demanda, nunca por desbloqueio).
-    secondCity: normalizeSecondCity(parsed.secondCity),
-    // v44 (Fase 7): contador de pressão de fundação — save antigo começa
-    // zerado (nenhum dia de aperto acumulado); valor inválido ou negativo
-    // é descartado sem rejeitar o resto do mundo.
-    secondCityPressureDays: typeof parsed.secondCityPressureDays === "number"
-      && Number.isFinite(parsed.secondCityPressureDays) && parsed.secondCityPressureDays >= 0
-      ? Math.floor(parsed.secondCityPressureDays) : 0,
-    // v33 (Fase 7): comércio guardado é preservado quando válido; save
-    // antigo ou registro inválido recomeça sem barco em trânsito (a carga
-    // já retirada do estoque não volta — o registro inválido é descartado
-    // e o próximo barco parte na data semanal seguinte). v37: a última
-    // chegada guardada é preservada quando válida; valor inválido é
-    // descartado sem rejeitar o resto do comércio (o barco só volta a
-    // atracar no píer principal — a volta visual perde 1 dia).
-    trade: normalizeTradeState(parsed.trade),
-    // v12 (Fase 0.5): resumo do terreno derivado da seed; save antigo ganha o
-    // resumo da sua própria seed sem trocar mapa, posições ou ninguém. A grade
-    // completa nunca vai no save — é regenerada de forma determinística.
-    terrain: isValidTerrainSummary(parsed.terrain, parsed.seed)
-      ? parsed.terrain
-      : terrainSummaryForSeed(parsed.seed),
+    version: 1,
     mode: "observer",
+    residents,
+    factories,
+    // Fase C: saves v1 da Fase A/B não têm `economy` — ganham o estado
+    // inicial (preços recalculados na próxima virada de dia).
+    economy: normalizeEconomyState(parsed.economy, day),
+    // Fase D: saves v1 da Fase A/B/C não têm `growth` — ganham o estado
+    // inicial (sem demandas nem obras; a cidade passa a crescer por demanda
+    // a partir da migração, sem inventar prédio ou professor).
+    growth: normalizeGrowthState(parsed.growth),
+    // Fase F: saves v1 sem `milestones` ganham a lista vazia (a fundação
+    // já passou — não se inventa história para o mundo antigo).
+    milestones: normalizeMilestones(parsed.milestones),
     day,
     year: date.year,
     month: date.month,
@@ -422,398 +474,22 @@ export function migrateWorld(raw: unknown): WorldState | null {
     speed: ([1, 2, 4, 6].includes(parsed.speed ?? 1) ? parsed.speed : 1) as WorldState["speed"],
     events: Array.isArray(parsed.events) ? parsed.events : [],
     startedAt: parsed.startedAt ?? new Date().toISOString(),
-    residents: parsed.residents,
-    factories: parsed.factories,
   };
-
-  world.residents = world.residents.map((resident, index) => {
-    const fallbackAge = typeof resident.ageYears === "number" ? resident.ageYears : 25;
-    const birthDay = typeof resident.birthDay === "number" && Number.isFinite(resident.birthDay)
-      ? resident.birthDay
-      : day - fallbackAge * 365 - ((index * 53) % 365);
-    const ageYears = ageFromBirthDay(birthDay, day);
-    const educationDaysValue = typeof resident.educationDays === "number" && resident.educationDays >= 0
-      ? resident.educationDays
-      : presumedSchoolDays(ageYears);
-    const educationLevelValue = (["nenhum", "fundamental", "medio", "concluido"].includes(resident.educationLevel ?? "")
-      ? resident.educationLevel
-      : educationLevelFor(ageYears, educationDaysValue)) as Resident["educationLevel"];
-    // v8: faculdade/técnico presumidos em saves antigos (sem apagar ninguém);
-    // saves já na v8 mantêm a trajetória guardada.
-    const hasHigherTrack = resident.higherTrack === "nenhum"
-      || resident.higherTrack === "tecnico" || resident.higherTrack === "faculdade";
-    const presumedHigher = hasHigherTrack
-      ? {
-        track: resident.higherTrack,
-        days: typeof resident.higherDays === "number" && resident.higherDays >= 0 ? resident.higherDays : 0,
-      }
-      : presumedHigherEd(resident.id, ageYears, educationLevelValue);
-    const builderRenovationsValue = typeof resident.builderRenovations === "number" && Number.isFinite(resident.builderRenovations) && resident.builderRenovations >= 0
-      ? Math.floor(resident.builderRenovations)
-      : 0;
-    const professionValue = (["ajudante", "operador", "tecnico", "especialista", "pedreiro"].includes(resident.profession ?? "")
-      ? resident.profession
-      : professionFor({
-        educationLevel: educationLevelValue,
-        higherTrack: presumedHigher.track,
-        higherDays: presumedHigher.days,
-        builderRenovations: builderRenovationsValue,
-      })) as Resident["profession"];
-    // v30 (Fase 3): pedreiro formal — quem já concluiu 3+ reformas sem
-    // diploma de técnico/faculdade formaliza o ofício na migração; o diploma
-    // mantém precedência e "pedreiro" guardado é preservado como está.
-    const formalizedProfession = (professionValue === "ajudante" || professionValue === "operador")
-      && builderRenovationsValue >= PEDREIRO_FORMALIZATION_RENOVATIONS
-      && !isHigherEdCompleted(presumedHigher.track, presumedHigher.days)
-      ? "pedreiro" as Resident["profession"]
-      : professionValue;
-    const storedWage = typeof resident.wagePerHour === "number" && resident.wagePerHour >= 0
-      ? resident.wagePerHour
-      : 0;
-    // O salário antigo era a base (operador); ao presumir a profissão, escala uma única vez.
-    const wageValue = hasHigherTrack
-      ? storedWage
-      : wageAfterProfessionChange(storedWage, "operador", formalizedProfession);
-    return {
-      ...resident,
-      birthDay,
-      ageYears,
-      health: clampHealth(resident.health, ageYears),
-      lifespanYears: typeof resident.lifespanYears === "number" && resident.lifespanYears > 0
-        ? resident.lifespanYears
-        : lifespanForId(resident.id),
-      wagePerHour: wageValue,
-      workedTicksToday: typeof resident.workedTicksToday === "number" ? resident.workedTicksToday : 0,
-      // v5: ciclo de vida completo (preenchido sem apagar ninguém).
-      sex: resident.sex === "F" || resident.sex === "M" ? resident.sex : sexForId(resident.id),
-      alive: typeof resident.alive === "boolean" ? resident.alive : resident.deathDay === undefined,
-      partnerId: typeof resident.partnerId === "string" ? resident.partnerId : undefined,
-      // v10: dia em que o casal atual se formou; saves antigos ganham o dia da migração.
-      relationshipDay: typeof resident.relationshipDay === "number" && resident.relationshipDay >= 1
-        ? resident.relationshipDay
-        : typeof resident.partnerId === "string" ? day : undefined,
-      parentIds: Array.isArray(resident.parentIds) ? resident.parentIds.filter((item) => typeof item === "string") : [],
-      deathDay: typeof resident.deathDay === "number" ? resident.deathDay : undefined,
-      causeOfDeath: typeof resident.causeOfDeath === "string" ? resident.causeOfDeath : undefined,
-      // v32: destino da migração guardado; save antigo segue sem migração.
-      migratedTo: typeof resident.migratedTo === "string" && resident.migratedTo ? resident.migratedTo : undefined,
-      lastBirthDay: typeof resident.lastBirthDay === "number" ? resident.lastBirthDay : undefined,
-      // v6: escolaridade presumida pela idade em saves antigos (ninguém é apagado).
-      educationDays: educationDaysValue,
-      lastSchoolDay: typeof resident.lastSchoolDay === "number" ? resident.lastSchoolDay : 0,
-      educationLevel: educationLevelValue,
-      // v7: saída da casa dos pais — saves antigos começam como "ainda não saiu".
-      movedOutDay: typeof resident.movedOutDay === "number" && resident.movedOutDay >= 1
-        ? resident.movedOutDay
-        : undefined,
-      // v8: trilha de faculdade/técnico e profissão (presumidos em saves antigos).
-      higherTrack: presumedHigher.track,
-      higherDays: presumedHigher.days,
-      lastHigherDay: typeof resident.lastHigherDay === "number" ? resident.lastHigherDay : 0,
-      profession: formalizedProfession,
-      // v11: conjunto de roupas determinístico (geração 0) em saves antigos,
-      // com desgaste presumido; saves já na v11 mantêm o conjunto guardado.
-      outfit: resident.outfit && typeof resident.outfit === "object"
-        && typeof resident.outfit.top === "number" && typeof resident.outfit.bottom === "number"
-        && typeof resident.outfit.shoes === "number"
-        && ["basico", "trabalho", "social", "esportivo", "escolar", "festa"].includes(resident.outfit.style ?? "")
-        && ["simples", "boa", "fina"].includes(resident.outfit.quality ?? "")
-        ? {
-          top: resident.outfit.top,
-          bottom: resident.outfit.bottom,
-          shoes: resident.outfit.shoes,
-          style: resident.outfit.style,
-          quality: resident.outfit.quality,
-          wearDays: typeof resident.outfit.wearDays === "number" && resident.outfit.wearDays >= 0
-            ? resident.outfit.wearDays
-            : 0,
-          generation: typeof resident.outfit.generation === "number" && resident.outfit.generation >= 0
-            ? resident.outfit.generation
-            : 0,
-        }
-        : {
-          ...outfitForId(resident.id, 0, {
-            ageYears,
-            hasJob: typeof resident.jobFactoryId === "string" && resident.jobFactoryId !== "",
-          }),
-          wearDays: presumedOutfitWearDays(resident.id),
-        },
-      // v13: desempenho presumido pela diligência/saúde em saves antigos (sem
-      // apagar ninguém); saves já na v13 mantêm nota, contadores e advertências.
-      performance: typeof resident.performance === "number" && Number.isFinite(resident.performance)
-        ? Math.max(0, Math.min(100, Math.round(resident.performance)))
-        : presumedPerformanceForId(
-          resident.id,
-          typeof resident.personality?.diligence === "number" ? resident.personality.diligence : 0.6,
-          clampHealth(resident.health, ageYears),
-        ),
-      lastReviewDay: typeof resident.lastReviewDay === "number" && resident.lastReviewDay >= 1
-        ? Math.floor(resident.lastReviewDay)
-        : day,
-      workedDaysSinceReview: typeof resident.workedDaysSinceReview === "number" && resident.workedDaysSinceReview >= 0
-        ? Math.floor(resident.workedDaysSinceReview)
-        : 0,
-      skippedDaysSinceReview: typeof resident.skippedDaysSinceReview === "number" && resident.skippedDaysSinceReview >= 0
-        ? Math.floor(resident.skippedDaysSinceReview)
-        : 0,
-      performanceWarnings: typeof resident.performanceWarnings === "number" && resident.performanceWarnings >= 0
-        ? Math.floor(resident.performanceWarnings)
-        : 0,
-      // v14: turno determinístico por pessoa+fábrica atual (ou "manhã" sem
-      // emprego) e ficha de candidatura/prova zerada em saves antigos — quem
-      // já trabalha mantém o posto sem refazer prova; quem está sem vaga
-      // passa a se candidatar sozinho a partir da migração.
-      shift: isShiftId(resident.shift)
-        ? resident.shift
-        : shiftForId(resident.id, typeof resident.jobFactoryId === "string" && resident.jobFactoryId !== "" ? resident.jobFactoryId : "manha"),
-      applicationDay: typeof resident.applicationDay === "number" && resident.applicationDay >= 0
-        ? Math.floor(resident.applicationDay)
-        : 0,
-      examAttempts: typeof resident.examAttempts === "number" && resident.examAttempts >= 0
-        ? Math.floor(resident.examAttempts)
-        : 0,
-      examCooldownUntilDay: typeof resident.examCooldownUntilDay === "number" && resident.examCooldownUntilDay >= 0
-        ? Math.floor(resident.examCooldownUntilDay)
-        : 0,
-      lastExamScore: typeof resident.lastExamScore === "number" && Number.isFinite(resident.lastExamScore)
-        ? Math.max(0, Math.min(100, Math.round(resident.lastExamScore)))
-        : 0,
-      lastExamFactoryId: typeof resident.lastExamFactoryId === "string" ? resident.lastExamFactoryId : "",
-      // v26: pedreiro da reforma — save antigo começa sem reforma feita como
-      // pedreiro; save já na v26 mantém o contador que guardou.
-      builderRenovations: builderRenovationsValue,
-      // v29: venda de casa própria — save antigo começa sem venda registrada;
-      // save já na v29 mantém casas vendidas, total realizado e última venda.
-      housesSold: typeof resident.housesSold === "number" && Number.isFinite(resident.housesSold) && resident.housesSold >= 0
-        ? Math.floor(resident.housesSold)
-        : 0,
-      saleTotal: typeof resident.saleTotal === "number" && Number.isFinite(resident.saleTotal) && resident.saleTotal >= 0
-        ? Math.floor(resident.saleTotal)
-        : 0,
-      lastSaleDay: typeof resident.lastSaleDay === "number" && Number.isFinite(resident.lastSaleDay) && resident.lastSaleDay >= 0
-        ? Math.floor(resident.lastSaleDay)
-        : 0,
-      // v31: renda de aluguel de segunda moradia — save antigo começa zerado;
-      // save já na v31 mantém o total que guardou.
-      rentalIncomeTotal: typeof resident.rentalIncomeTotal === "number" && Number.isFinite(resident.rentalIncomeTotal) && resident.rentalIncomeTotal >= 0
-        ? Math.floor(resident.rentalIncomeTotal)
-        : 0,
-    };
-  });
-
-  // v9: exigência mínima de profissão por fábrica (preenchida sem apagar ninguém;
-  // o mercado diário ajusta os postos desqualificados na primeira virada de dia).
-  // v43 (Fase 4, RF-33): reputação da marca — save antigo começa em 50
-  // (regular/boa na borda); save já na v43 mantém a reputação guardada.
-  world.factories = world.factories.map((factory) => ({
-    ...factory,
-    requiredProfession: (["ajudante", "operador", "tecnico", "especialista"].includes(factory.requiredProfession ?? "")
-      ? factory.requiredProfession
-      : requiredProfessionFor(factory.id)) as typeof factory.requiredProfession,
-    reputation: normalizeReputation(factory.reputation),
-  }));
-
-  // v15 (Fase 3): conservação das casas. Save antigo ganha o registro das 6
-  // casas do layout com condição inicial determinística; save já na v15
-  // mantém condição, última reforma e contador que guardou.
-  // v16 (Fase 3): aluguel mensal — save antigo começa sem atraso e com a
-  // última cobrança no dia da migração (primeira cobrança no próximo dia 1º).
-  const savedHouses = new Map<string, HouseRecord>();
-  if (Array.isArray(parsed.houses)) {
-    for (const entry of parsed.houses as Array<Partial<HouseRecord>>) {
-      if (!entry || typeof entry.id !== "string") continue;
-      savedHouses.set(entry.id, {
-        id: entry.id,
-        // v21 (Fase 3): tipo de moradia — save antigo deriva do id
-        // (vila- → vila, predio- → prédio, resto casa); save na v21 mantém.
-        kind: houseKindFor(entry.kind, entry.id),
-        condition: typeof entry.condition === "number" && Number.isFinite(entry.condition)
-          ? clampHouseCondition(entry.condition)
-          : initialHouseConditionForId(entry.id),
-        lastRenovationDay: typeof entry.lastRenovationDay === "number" && entry.lastRenovationDay >= 1
-          ? Math.floor(entry.lastRenovationDay)
-          : day,
-        renovations: typeof entry.renovations === "number" && entry.renovations >= 0
-          ? Math.floor(entry.renovations)
-          : 0,
-        rentArrears: typeof entry.rentArrears === "number" && Number.isFinite(entry.rentArrears) && entry.rentArrears >= 0
-          ? Math.floor(entry.rentArrears)
-          : 0,
-        lastRentDay: typeof entry.lastRentDay === "number" && entry.lastRentDay >= 1
-          ? Math.floor(entry.lastRentDay)
-          : day,
-        rentPaidTotal: typeof entry.rentPaidTotal === "number" && Number.isFinite(entry.rentPaidTotal) && entry.rentPaidTotal >= 0
-          ? Math.floor(entry.rentPaidTotal)
-          : 0,
-        // v17 (Fase 3): compra de moradia — save antigo segue alugado (ownerId
-        // null); save já na v17 mantém dono, dia e preço que guardou.
-        ownerId: typeof entry.ownerId === "string" && entry.ownerId ? entry.ownerId : null,
-        boughtDay: typeof entry.boughtDay === "number" && entry.boughtDay >= 0
-          ? Math.floor(entry.boughtDay)
-          : 0,
-        purchaseTotal: typeof entry.purchaseTotal === "number" && Number.isFinite(entry.purchaseTotal) && entry.purchaseTotal >= 0
-          ? Math.floor(entry.purchaseTotal)
-          : 0,
-        // v18 (Fase 3): casas novas — casa original segue com builtDay 0;
-        // casa construída num lote futuro mantém dia e custo que guardou.
-        builtDay: typeof entry.builtDay === "number" && Number.isFinite(entry.builtDay) && entry.builtDay >= 0
-          ? Math.floor(entry.builtDay)
-          : 0,
-        constructionCost: typeof entry.constructionCost === "number" && Number.isFinite(entry.constructionCost) && entry.constructionCost >= 0
-          ? Math.floor(entry.constructionCost)
-          : 0,
-        // v19 (Fase 3): obra por etapas — save antigo segue pronto (progresso
-        // 100, sem início de obra); obra em andamento guarda início e %.
-        constructionStartedDay: typeof entry.constructionStartedDay === "number" && Number.isFinite(entry.constructionStartedDay) && entry.constructionStartedDay >= 0
-          ? Math.floor(entry.constructionStartedDay)
-          : 0,
-        constructionProgress: typeof entry.constructionProgress === "number" && Number.isFinite(entry.constructionProgress)
-          ? Math.max(0, Math.min(100, Math.floor(entry.constructionProgress)))
-          : 100,
-        // v20 (Fase 3): prédios com andares — save antigo é casa (1 andar);
-        // prédio guardado mantém os andares do layout/save.
-        floors: houseFloorsFor(
-          entry.floors ?? cityLayout.apartmentBuildings.find((building) => building.id === entry.id)?.floors ?? 1,
-        ),
-        // v22 (Fase 3): taxa de condomínio — save antigo começa sem atraso e
-        // com a última cobrança no dia da migração (primeira cobrança no
-        // próximo dia 1º); unidade guardada mantém atraso e total que guardou.
-        condoArrears: typeof entry.condoArrears === "number" && Number.isFinite(entry.condoArrears) && entry.condoArrears >= 0
-          ? Math.floor(entry.condoArrears)
-          : 0,
-        lastCondoFeeDay: typeof entry.lastCondoFeeDay === "number" && entry.lastCondoFeeDay >= 1
-          ? Math.floor(entry.lastCondoFeeDay)
-          : day,
-        condoFeePaidTotal: typeof entry.condoFeePaidTotal === "number" && Number.isFinite(entry.condoFeePaidTotal) && entry.condoFeePaidTotal >= 0
-          ? Math.floor(entry.condoFeePaidTotal)
-          : 0,
-        // v25 (Fase 3): reforma com material e mão de obra — save antigo segue
-        // sem reforma em andamento (progresso 100); reforma guardada mantém
-        // início, progresso, condição inicial, duração, material e mão de obra.
-        renovationStartedDay: typeof entry.renovationStartedDay === "number" && Number.isFinite(entry.renovationStartedDay) && entry.renovationStartedDay >= 0
-          ? Math.floor(entry.renovationStartedDay)
-          : 0,
-        renovationProgress: typeof entry.renovationProgress === "number" && Number.isFinite(entry.renovationProgress)
-          ? Math.max(0, Math.min(100, Math.floor(entry.renovationProgress)))
-          : 100,
-        renovationStartCondition: typeof entry.renovationStartCondition === "number" && Number.isFinite(entry.renovationStartCondition)
-          ? clampHouseCondition(entry.renovationStartCondition)
-          : 100,
-        renovationDurationDays: typeof entry.renovationDurationDays === "number" && Number.isFinite(entry.renovationDurationDays) && entry.renovationDurationDays > 0
-          ? Math.floor(entry.renovationDurationDays)
-          : 0,
-        renovationMaterialMetal: typeof entry.renovationMaterialMetal === "number" && Number.isFinite(entry.renovationMaterialMetal) && entry.renovationMaterialMetal >= 0
-          ? Math.floor(entry.renovationMaterialMetal)
-          : 0,
-        renovationMaterialComponents: typeof entry.renovationMaterialComponents === "number" && Number.isFinite(entry.renovationMaterialComponents) && entry.renovationMaterialComponents >= 0
-          ? Math.floor(entry.renovationMaterialComponents)
-          : 0,
-        renovationLaborPaidTotal: typeof entry.renovationLaborPaidTotal === "number" && Number.isFinite(entry.renovationLaborPaidTotal) && entry.renovationLaborPaidTotal >= 0
-          ? Math.floor(entry.renovationLaborPaidTotal)
-          : 0,
-        renovationMaterialCost: typeof entry.renovationMaterialCost === "number" && Number.isFinite(entry.renovationMaterialCost) && entry.renovationMaterialCost >= 0
-          ? Math.floor(entry.renovationMaterialCost)
-          : 0,
-        // v26 (Fase 3): pedreiro da reforma — save antigo segue sem pedreiro
-        // (mão de obra abstrata); reforma guardada mantém o pedreiro que
-        // guardou, desde que ainda exista como id (a validação diária em
-        // advanceHousing reescolhe se ele morreu ou mudou de casa).
-        renovationBuilderId: typeof entry.renovationBuilderId === "string" && entry.renovationBuilderId
-          ? entry.renovationBuilderId
-          : null,
-        // v28 (Fase 3): financiamento da compra — save antigo segue à vista
-        // (sem financiamento); casa financiada guardada mantém total,
-        // parcelas, valor da parcela, dia e atraso que guardou.
-        financedTotal: typeof entry.financedTotal === "number" && Number.isFinite(entry.financedTotal) && entry.financedTotal >= 0
-          ? Math.floor(entry.financedTotal)
-          : 0,
-        installmentsLeft: typeof entry.installmentsLeft === "number" && Number.isFinite(entry.installmentsLeft) && entry.installmentsLeft >= 0
-          ? Math.floor(entry.installmentsLeft)
-          : 0,
-        monthlyInstallment: typeof entry.monthlyInstallment === "number" && Number.isFinite(entry.monthlyInstallment) && entry.monthlyInstallment >= 0
-          ? Math.floor(entry.monthlyInstallment)
-          : 0,
-        financedDay: typeof entry.financedDay === "number" && Number.isFinite(entry.financedDay) && entry.financedDay >= 0
-          ? Math.floor(entry.financedDay)
-          : 0,
-        financingArrears: typeof entry.financingArrears === "number" && Number.isFinite(entry.financingArrears) && entry.financingArrears >= 0
-          ? Math.floor(entry.financingArrears)
-          : 0,
-      });
-    }
-  }
-  // v18: além das 6 casas originais, casas já construídas nos lotes futuros
-  // (guardadas no save) são preservadas na ordem dos lotes; lote ainda não
-  // construído simplesmente não entra — advanceConstruction cria quando precisar.
-  world.houses = [
-    ...cityLayout.houses.map(
-      (house) => savedHouses.get(house.id) ?? createHouseRecord(house.id, day),
-    ),
-    ...cityLayout.futureHouseLots.flatMap(
-      (lot) => (savedHouses.has(lot.id) ? [savedHouses.get(lot.id)!] : []),
-    ),
-    // v20: prédios com andares já construídos/em obra também são preservados.
-    ...cityLayout.apartmentBuildings.flatMap(
-      (building) => (savedHouses.has(building.id) ? [savedHouses.get(building.id)!] : []),
-    ),
-    // v21: casinhas de vila já construídas/em obra também são preservadas,
-    // na ordem das unidades da vila.
-    ...villageUnits().flatMap(
-      (unit) => (savedHouses.has(unit.id) ? [savedHouses.get(unit.id)!] : []),
-    ),
-    // v22: unidades de condomínio já construídas/em obra também são
-    // preservadas, na ordem das unidades do condomínio.
-    ...condominiumUnits().flatMap(
-      (unit) => (savedHouses.has(unit.id) ? [savedHouses.get(unit.id)!] : []),
-    ),
-  ];
-
-  // v5: parceiro inválido (inexistente ou morto) é limpo; adultos sem parceiro
-  // na mesma casa formam casal (um F + um M), como na população inicial.
-  const byId = new Map(world.residents.map((resident) => [resident.id, resident]));
-  for (const resident of world.residents) {
-    const partner = resident.partnerId ? byId.get(resident.partnerId) : undefined;
-    if (!partner || !partner.alive || partner.id === resident.id) {
-      resident.partnerId = undefined;
-      resident.relationshipDay = undefined;
-    }
-  }
-  const houses = new Map<string, Resident[]>();
-  for (const resident of world.residents) {
-    if (!resident.alive || resident.ageYears < 18 || resident.partnerId) continue;
-    const group = houses.get(resident.homeId) ?? [];
-    group.push(resident);
-    houses.set(resident.homeId, group);
-  }
-  for (const group of houses.values()) {
-    const female = group.find((resident) => resident.sex === "F");
-    const male = group.find((resident) => resident.sex === "M");
-    if (female && male) {
-      female.partnerId = male.id;
-      male.partnerId = female.id;
-    }
-  }
-
-  if (world.layoutVersion !== 2) {
-    world.layoutVersion = 2;
-    world.procedural = generateProceduralWorld(world.seed);
-    for (const resident of world.residents) {
-      const house = houseLotById(resident.homeId) ?? cityLayout.houses[0];
-      resident.position = homeDoor(house);
-      resident.path = [];
-      resident.location = "city";
-      resident.state = "idle";
-      resident.destination = undefined;
-    }
-  }
-  return world;
 }
 
 export function loadWorld(): WorldState {
   if (!existsSync(savePath)) return createWorld();
   try {
-    const migrated = migrateWorld(JSON.parse(readFileSync(savePath, "utf8")) as unknown);
+    const parsed = JSON.parse(readFileSync(savePath, "utf8")) as unknown;
+    const migrated = migrateWorld(parsed);
     if (migrated) return migrated;
+    // Save antigo (v3–v44) ou inválido: não migra — preserva cópia e recomeça.
+    const version = (parsed as { version?: unknown } | null)?.version;
+    const stamp = typeof version === "number" ? `v${version}` : "invalido";
+    try {
+      copyFileSync(savePath, `${savePath}.${stamp}-backup.json`);
+    } catch { /* sem backup não bloqueia a criação */ }
+    console.warn(`Save ${stamp} não migra para o modelo final — criando mundo novo (backup em data/world.${stamp}-backup.json).`);
   } catch {
     // Save ilegível: preserva cópia para investigação antes de criar mundo novo.
     try {
@@ -857,6 +533,15 @@ function killResident(world: WorldState, resident: Resident, cause: string, log:
     }
     resident.partnerId = undefined;
     resident.relationshipDay = undefined;
+  }
+  // Ocorrência (Fase D, §7.6): a morte na cidade é o gatilho de demanda
+  // por delegacia (1 ocorrência) e bombeiros (2) — o registro fica no
+  // estado de crescimento; a obra só sai quando há orçamento (patrocinador).
+  if (world.growth) {
+    world.growth.occurrences.push({ day: world.day, kind: cause });
+    if (world.growth.occurrences.length > 50) {
+      world.growth.occurrences = world.growth.occurrences.slice(-50);
+    }
   }
   log(`${resident.name} morreu aos ${resident.ageYears} anos (${cause}).`);
 }
@@ -977,9 +662,17 @@ export function advanceJobMarket(world: WorldState, log: (message: string) => vo
     .sort((a, b) => professionTier(b.requiredProfession) - professionTier(a.requiredProfession)
       || b.reputation - a.reputation);
   for (const factory of factoriesByRequirement) {
+    // Habilidade exigida (Fase D, §3.1): escola só contrata quem sabe
+    // ensinar, posto/hospital só quem sabe cuidar de saúde. Sem a
+    // habilidade, a vaga fica aberta e o HUD mostra o motivo — ninguém
+    // ocupa o posto sem saber fazer o trabalho. Só na contratação: quem
+    // já trabalha não é demitido pela regra nova.
+    const requiredSkill = requiredSkillFor(factory.id);
+    const hasRequiredSkill = (resident: Resident) =>
+      !requiredSkill || resident.skills.includes(requiredSkill as Resident["skills"][number]);
     while (staffOf(factory.id) < factory.machines.length) {
       const unemployed = world.residents.filter(
-        (resident) => resident.jobFactoryId === "" && canApplyToday(resident),
+        (resident) => resident.jobFactoryId === "" && canApplyToday(resident) && hasRequiredSkill(resident),
       );
       const hire = pickHire(
         unemployed.map((resident) => ({ id: resident.id, profession: resident.profession, ambition: resident.personality.ambition })),
@@ -993,9 +686,10 @@ export function advanceJobMarket(world: WorldState, log: (message: string) => vo
         continue;
       }
       // Sem desempregado qualificado candidatando hoje: sobe quem trabalha
-      // em exigência menor (também com candidatura + prova).
+      // em exigência menor (também com candidatura + prova + habilidade).
       const movers = world.residents.filter((resident) => {
         if (!canApplyToday(resident) || !resident.jobFactoryId) return false;
+        if (!hasRequiredSkill(resident)) return false;
         const current = factoryById.get(resident.jobFactoryId);
         return current !== undefined
           && professionTier(current.requiredProfession) < professionTier(factory.requiredProfession);
@@ -1565,109 +1259,628 @@ export function advanceFinancing(world: WorldState, log: (message: string) => vo
  * modo observador). Retorna a casa que começou ou terminou hoje, ou null.
  * Exportado para teste direto.
  */
-export function advanceConstruction(world: WorldState, log: (message: string) => void): HouseRecord | null {
-  // Obra por etapas (v0.27.0): primeiro avança quem já está no canteiro.
-  // Ao completar a duração a casa fica pronta no mesmo dia (builtDay,
-  // condição 100, evento) e pode ser morada na sequência da virada. A vila
-  // (v0.29.0) abre 3 casinhas no mesmo dia, então todas avançam juntas e
-  // terminam juntas — nenhuma casinha fica pronta sozinha no meio do pátio.
-  const underConstruction = world.houses.filter((house) => !isHouseBuilt(house));
-  for (const house of underConstruction) {
-    house.constructionProgress = constructionProgressFor(
-      house.constructionStartedDay,
-      world.day,
-      constructionDurationForFloors(house.floors, house.kind),
-    );
+// --- Crescimento por demanda (Fase D, PLANO-FINAL §7) ---
+
+/** Salas da escola = máquinas da fábrica "escola" (1 no kit; +1 por sala entregue). */
+export function schoolRoomsFor(world: WorldState): number {
+  const school = world.factories.find((factory) => factory.id === "escola");
+  return school ? school.machines.length : 0;
+}
+
+/** Alunos em idade escolar (6–17 anos, vivos). */
+export function schoolStudentsFor(world: WorldState): number {
+  return world.residents.filter((resident) => resident.alive && resident.ageYears >= 6 && resident.ageYears <= 17).length;
+}
+
+/** Professores da escola: trabalhadores da fábrica com habilidade de ensino. */
+export function schoolTeachersFor(world: WorldState): number {
+  return world.residents.filter(
+    (resident) => resident.alive && resident.jobFactoryId === "escola" && resident.skills.includes("ensino"),
+  ).length;
+}
+
+/** Leitos do posto de saúde + hospital (quando houver). */
+function clinicBedsFor(world: WorldState): number {
+  let beds = 0;
+  for (const factory of world.factories) {
+    if (factory.id === "posto" || factory.id === "hospital") beds += factory.machines.length;
   }
-  if (underConstruction.some((house) => house.constructionProgress < 100)) return null;
-  let firstCompleted: HouseRecord | null = null;
-  for (const house of underConstruction) {
-    house.builtDay = world.day;
-    house.condition = 100;
-    house.lastRentDay = world.day;
-    const noun = house.floors > 1 ? "do prédio" : house.kind === "village" ? "da casinha" : house.kind === "condominium" ? "da unidade" : "da casa";
-    const ready = house.floors > 1 ? "prédio novo pronto" : house.kind === "village" ? "casinha nova pronta" : house.kind === "condominium" ? "unidade nova pronta" : "casa nova pronta";
-    log(`A obra ${noun} ${houseLabelFor(house.id)} terminou (R$ ${house.constructionCost}) — ${ready}, com vaga para morar.`);
-    firstCompleted ??= house;
+  return beds;
+}
+
+/** Doentes na cidade (saúde < 45) — o sinal de que o posto lotou. */
+function sickCountFor(world: WorldState): number {
+  return world.residents.filter((resident) => resident.alive && resident.health < 45).length;
+}
+
+/** Jovens que podem entrar na faculdade e estão sem emprego (Fase D, §7.5):
+ *  18–24 anos, médio concluído, sem trilha superior — quem já trabalha não
+ *  está buscando faculdade agora, então não dispara a demanda sozinho. */
+function collegeApplicantsFor(world: WorldState): Resident[] {
+  return world.residents.filter(
+    (resident) => resident.alive && resident.jobFactoryId === "" && resident.higherTrack === "nenhum"
+      && canEnrollHigherEd(resident),
+  );
+}
+
+/** Professores da faculdade hoje (um por matéria, sem repetir professor). */
+function refreshCollegeTeachers(world: WorldState): void {
+  const growth = world.growth;
+  if (!growth) return;
+  growth.college.teachers = assignCollegeSubjects(
+    world.residents.map((resident) => ({
+      id: resident.id,
+      alive: resident.alive,
+      ageYears: resident.ageYears,
+      skills: resident.skills,
+      higherTrack: resident.higherTrack,
+      higherDays: resident.higherDays,
+    })),
+  );
+  // História da cidade (Fase F, §9.4): primeiro professor de cada matéria
+  // — um marco por matéria, com o nome de quem abriu a turma.
+  // A matéria só abre quando há prédio da faculdade E professor (a
+  // matrícula exige os dois, §7.5): antes da correção, o marco era
+  // gravado na atribuição do professor do kit, no dia 1, sem faculdade
+  // nenhuma. `recordMilestone` desduplica por matéria, então basta
+  // registrar toda vez que a matéria está aberta — o primeiro dia aberto
+  // é o dia do marco.
+  if (growth.college.buildingDeliveredDay === undefined) return;
+  for (const subject of openCollegeSubjects(growth.college.teachers)) {
+    const teacherId = growth.college.teachers[subject];
+    const teacher = world.residents.find((resident) => resident.id === teacherId);
+    recordMilestone(world.milestones, world.day, "primeiro-professor",
+      `Primeiro professor de ${COLLEGE_SUBJECT_LABELS[subject]} — ${teacher?.name ?? "?"}`,
+      subject);
   }
-  if (firstCompleted) return firstCompleted;
+}
+
+export interface HousingNeed {
+  key: string;
+  familyHomeId: string;
+  moverIds: string[];
+  label: string;
+  detail: string;
+}
+
+/**
+ * Necessidades atuais de moradia (Fase D, §7.1): (a) adulto que cumpre a
+ * regra de sair da casa dos pais sem casa com vaga; (b) casal com a casa
+ * cheia e o nascimento bloqueado (a casa cheia impede o bebê, mesmo fora
+ * do dia da rolagem — a necessidade é real antes do dia do nascimento).
+ * Uma necessidade por domicílio (chave `moradia-<homeId>`). Exportado para
+ * o teste do invariante dos 90 dias.
+ */
+export function currentHousingNeeds(world: WorldState): HousingNeed[] {
+  const needs = new Map<string, HousingNeed>();
+  const byId = new Map(world.residents.map((resident) => [resident.id, resident]));
   const occupancy = new Map<string, number>();
   for (const resident of world.residents) {
     if (resident.alive) occupancy.set(resident.homeId, (occupancy.get(resident.homeId) ?? 0) + 1);
   }
-  const hasVacancy = world.houses
-    .filter((house) => isHouseBuilt(house))
-    .some((house) => (occupancy.get(house.id) ?? 0) < houseCapacityFor(house));
-  if (hasVacancy) return null;
-  const builtIds = new Set(world.houses.map((house) => house.id));
-  // Fila de construção (v0.28.0): primeiro os lotes de casas; esgotados e
-  // cheios, a cidade sobe o próximo prédio residencial da fila; depois dele,
-  // a vila (v0.29.0) — um projeto único com as 3 casinhas do conjunto;
-  // depois da vila, o condomínio (v0.30.0) — um projeto único com as 4
-  // unidades, o pátio, o muro e a portaria. A segunda vila (v0.33.0) entra
-  // depois da primeira e o segundo condomínio depois do primeiro, na mesma
-  // ordem do layout — a fila é genérica, sem caso especial por conjunto.
-  // A terceira vila e o terceiro condomínio (v0.36.0) entram depois, na
-  // mesma ordem: vila-3 depois da vila-2, cond-3 depois do cond-2.
-  const constructionQueue: Array<{ id: string; x: number; z: number; floors: number; name?: string; kind: "house" | "apartment" | "village" | "condominium" }> = [
-    ...cityLayout.futureHouseLots.map((lot) => ({ ...lot, floors: 1, kind: "house" as const })),
-    ...cityLayout.apartmentBuildings.map((building) => ({ ...building, kind: "apartment" as const })),
-    ...villageUnits().map((unit) => ({ ...unit, floors: 1, kind: "village" as const })),
-    ...condominiumUnits().map((unit) => ({ ...unit, floors: 1, kind: "condominium" as const })),
-  ];
-  const nextLot = constructionQueue.find((lot) => !builtIds.has(lot.id));
-  if (!nextLot) return null;
-  const lastBuiltDay = world.houses.reduce(
-    (max, house) => Math.max(max, house.builtDay, house.constructionStartedDay),
-    0,
-  );
-  if (lastBuiltDay > 0 && world.day - lastBuiltDay < CONSTRUCTION_COOLDOWN_DAYS) return null;
-  // Vila (v0.29.0): o projeto abre as 3 casinhas de uma vez, com o mesmo dia
-  // de início — o pátio e o portão só aparecem quando todas ficam prontas.
-  const village = nextLot.kind === "village" ? villageForUnitId(nextLot.id) : undefined;
-  if (village) {
-    const terrain = generateTerrain(world.seed);
-    const records = village.units
-      .filter((unit) => !builtIds.has(unit.id))
-      .map((unit) => {
-        const lotTerrain = terrainAt(terrain, unit.x, unit.z);
-        const cost = constructionCostFor(lotTerrain.buildCostMultiplier, 1, "village");
-        return createUnderConstructionHouseRecord(unit.id, world.day, cost, 1, "village");
-      });
-    for (const record of records) world.houses.push(record);
-    const totalCost = records.reduce((sum, record) => sum + record.constructionCost, 0);
-    const durationDays = constructionDurationForFloors(1, "village");
-    log(`A cidade começou a construir a ${village.name} (${records.length} casinhas ao redor de um pátio com portão) por R$ ${totalCost} — obra de ${durationDays} dias até ficar pronta.`);
-    return records[0] ?? null;
+  const builtHouses = world.houses.filter((house) => isHouseBuilt(house));
+  const capacities = new Map(world.houses.map((house) => [house.id, houseCapacityFor(house)]));
+
+  for (const resident of world.residents) {
+    if (!resident.alive || resident.movedOutDay !== undefined || resident.parentIds.length === 0) continue;
+    const livesWithParent = resident.parentIds.some((parentId) => {
+      const parent = byId.get(parentId);
+      return parent?.alive && parent.homeId === resident.homeId;
+    });
+    if (!livesWithParent) continue;
+    const partner = resident.partnerId ? byId.get(resident.partnerId) : undefined;
+    const hasPartnerHere = Boolean(partner?.alive && partner.homeId === resident.homeId);
+    if (!shouldMoveOut({
+      ageYears: resident.ageYears,
+      livesWithParent,
+      hasPartnerHere,
+      hasJob: resident.jobFactoryId !== "",
+    })) continue;
+    const movers = hasPartnerHere && partner ? [resident, partner] : [resident];
+    const key = `moradia-${resident.homeId}`;
+    if (needs.has(key)) continue;
+    const target = pickMoveOutHouse(builtHouses, occupancy, resident.homeId, movers.length, capacities);
+    if (target) continue;
+    needs.set(key, {
+      key,
+      familyHomeId: resident.homeId,
+      moverIds: movers.map((mover) => mover.id),
+      label: movers.length > 1
+        ? `${movers[0].name} e ${movers[1].name} aguardando moradia`
+        : `${resident.name} aguardando moradia`,
+      detail: "sem casa com vaga para sair da casa dos pais",
+    });
   }
-  // Condomínio (v0.30.0): o projeto abre as 4 unidades de uma vez, com o
-  // mesmo dia de início — o pátio, o muro e a portaria só aparecem quando
-  // todas ficam prontas.
-  const condominium = nextLot.kind === "condominium" ? condominiumForUnitId(nextLot.id) : undefined;
-  if (condominium) {
-    const terrain = generateTerrain(world.seed);
-    const records = condominium.units
-      .filter((unit) => !builtIds.has(unit.id))
-      .map((unit) => {
-        const lotTerrain = terrainAt(terrain, unit.x, unit.z);
-        const cost = constructionCostFor(lotTerrain.buildCostMultiplier, 1, "condominium");
-        return createUnderConstructionHouseRecord(unit.id, world.day, cost, 1, "condominium");
-      });
-    for (const record of records) world.houses.push(record);
-    const totalCost = records.reduce((sum, record) => sum + record.constructionCost, 0);
-    const durationDays = constructionDurationForFloors(1, "condominium");
-    log(`A cidade começou a construir o ${condominium.name} (${records.length} unidades ao redor de um pátio com portaria e muro) por R$ ${totalCost} — obra de ${durationDays} dias até ficar pronta.`);
-    return records[0] ?? null;
+
+  for (const mother of world.residents) {
+    if (!mother.alive || mother.sex !== "F" || !mother.partnerId) continue;
+    const partner = byId.get(mother.partnerId);
+    if (!partner?.alive || partner.sex !== "M" || partner.homeId !== mother.homeId) continue;
+    if (mother.ageYears < BIRTH_MIN_AGE || mother.ageYears > BIRTH_MAX_AGE) continue;
+    if (partner.ageYears > PARTNER_MAX_BIRTH_AGE) continue;
+    if (mother.lastBirthDay !== undefined && world.day - mother.lastBirthDay < BIRTH_COOLDOWN_DAYS) continue;
+    if ((occupancy.get(mother.homeId) ?? 0) < capacityForHome(world, mother.homeId)) continue;
+    const children = world.residents.filter((item) => item.parentIds.includes(mother.id));
+    if (children.length >= MAX_CHILDREN_PER_BIRTH_PARENT) continue;
+    const key = `moradia-${mother.homeId}`;
+    if (needs.has(key)) continue;
+    needs.set(key, {
+      key,
+      familyHomeId: mother.homeId,
+      moverIds: [],
+      label: `família da casa ${houseLabelFor(mother.homeId)} aguardando moradia`,
+      detail: "casa cheia — nascimento esperando vaga",
+    });
   }
-  const lotTerrain = terrainAt(generateTerrain(world.seed), nextLot.x, nextLot.z);
-  const cost = constructionCostFor(lotTerrain.buildCostMultiplier, nextLot.floors, nextLot.kind);
-  const record = createUnderConstructionHouseRecord(nextLot.id, world.day, cost, nextLot.floors, nextLot.kind);
-  world.houses.push(record);
-  const durationDays = constructionDurationForFloors(nextLot.floors, nextLot.kind);
-  log(nextLot.floors > 1
-    ? `A cidade começou a construir o ${nextLot.name ?? "prédio"} (${nextLot.floors} andares) por R$ ${cost} — obra de ${durationDays} dias até ficar pronta.`
-    : `A cidade começou a construir a casa ${houseLabelFor(nextLot.id)} no lote novo por R$ ${cost} — obra de ${durationDays} dias até ficar pronta.`);
-  return record;
+  return [...needs.values()];
+}
+
+/**
+ * Chaves de moradia sem casa há mais de 90 dias sem demanda registrada
+ * (Fase D, §7 — critério de pronto): a rede de segurança do invariante.
+ * Como `advanceConstruction` registra demanda para toda necessidade atual
+ * todo dia, a lista deve ficar vazia; se aparecer, é bug de registro.
+ */
+export function housingNeedsWithoutDemand(world: WorldState): string[] {
+  const growth = world.growth;
+  if (!growth) return [];
+  return Object.entries(growth.housingNeedSince)
+    .filter(([key, sinceDay]) => world.day - sinceDay > 90
+      && !growth.demands.some((demand) => demand.key === key && demand.status !== "atendida"))
+    .map(([key]) => key);
+}
+
+/** Registra a demanda (ou devolve a existente, sem duplicar por chave). */
+function registerGrowthDemand(
+  growth: GrowthState,
+  kind: DemandKind,
+  key: string,
+  label: string,
+  detail: string,
+  day: number,
+  extra?: { moverIds?: string[]; familyHomeId?: string },
+): HousingDemand {
+  const existing = growth.demands.find((demand) => demand.key === key && demand.status !== "atendida");
+  if (existing) {
+    if (extra?.moverIds?.length && !existing.moverIds?.length) existing.moverIds = extra.moverIds;
+    if (extra?.familyHomeId && !existing.familyHomeId) existing.familyHomeId = extra.familyHomeId;
+    return existing;
+  }
+  const demand: HousingDemand = {
+    id: `demanda-${growth.demands.length + 1}-${day}`,
+    kind,
+    key,
+    label,
+    detail,
+    sinceDay: day,
+    status: "aguardando",
+    moverIds: extra?.moverIds,
+    familyHomeId: extra?.familyHomeId,
+  };
+  growth.demands.push(demand);
+  return demand;
+}
+
+/** Dinheiro total dos adultos de um domicílio. */
+function familyMoneyFor(world: WorldState, homeId: string): number {
+  return world.residents
+    .filter((resident) => resident.alive && resident.homeId === homeId && resident.ageYears >= 18)
+    .reduce((sum, resident) => sum + resident.money, 0);
+}
+
+/** Domicílio mais rico (soma dos adultos); undefined se ninguém tem dinheiro. */
+function richestFamilyHomeId(world: WorldState): string | undefined {
+  const totals = new Map<string, number>();
+  for (const resident of world.residents) {
+    if (!resident.alive || resident.ageYears < 18) continue;
+    totals.set(resident.homeId, (totals.get(resident.homeId) ?? 0) + resident.money);
+  }
+  let best: string | undefined;
+  let bestTotal = 0;
+  for (const [homeId, total] of [...totals.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (total > bestTotal) { bestTotal = total; best = homeId; }
+  }
+  return best;
+}
+
+/**
+ * Cobra `amount` dos adultos de um domicílio (mais rico primeiro); false
+ * se o domicílio não cobre — sem débito parcial, sem dinheiro inventado.
+ */
+function chargeFamily(world: WorldState, homeId: string, amount: number, excludeId?: string): boolean {
+  const adults = world.residents
+    .filter((resident) => resident.alive && resident.homeId === homeId && resident.ageYears >= 18 && resident.id !== excludeId)
+    .sort((a, b) => b.money - a.money || a.id.localeCompare(b.id));
+  if (adults.reduce((sum, resident) => sum + resident.money, 0) < amount) return false;
+  let remaining = amount;
+  for (const adult of adults) {
+    if (remaining <= 0) break;
+    const take = Math.min(adult.money, remaining);
+    adult.money -= take;
+    remaining -= take;
+  }
+  return true;
+}
+
+/**
+ * Diária do pedreiro (R$ 25), paga pelo patrocinador. Pedreiro da própria
+ * família patrocinadora trabalha de graça quando a família não cobre a
+ * diária com os outros adultos (construir a própria casa não gera dívida);
+ * pedreiro de fora sem dinheiro do patrocinador para a obra.
+ */
+function payProjectBuilder(world: WorldState, sponsorHomeId: string, builderId: string, amount: number): boolean {
+  const builder = world.residents.find((resident) => resident.id === builderId);
+  if (!builder?.alive) return false;
+  if (chargeFamily(world, sponsorHomeId, amount, builderId)) {
+    builder.money += amount;
+    return true;
+  }
+  if (builder.homeId === sponsorHomeId) return true;
+  return false;
+}
+
+/** Próximo id de casa (`casa-8`, `casa-9`, …): o maior número livre entre
+ *  as casas do mundo e os lotes globais — sem colidir quando dois mundos
+ *  constroem no mesmo processo (testes). */
+function nextHouseIdFor(world: WorldState): string {
+  let max = 0;
+  const scan = (id: string) => {
+    const match = /^casa-(\d+)$/.exec(id);
+    if (match) max = Math.max(max, Number(match[1]));
+  };
+  for (const house of world.houses) scan(house.id);
+  for (const lot of lots) scan(lot.id);
+  return `casa-${max + 1}`;
+}
+
+/** Id do lote de um prédio de serviço (o tipo; com o seed se outro mundo
+ *  no mesmo processo já usou o id — em produção, um mundo só, é só o tipo). */
+function uniqueServiceLotId(world: WorldState, kind: ProjectKind): string {
+  if (!lotById(kind)) return kind;
+  return `${kind}-${world.seed}`;
+}
+
+/** Obra da demanda (professor não tem obra — é contratação, não construção). */
+const DEMAND_PROJECT_KIND: Record<DemandKind, ProjectKind | undefined> = {
+  moradia: "casa",
+  "sala-escola": "sala-escola",
+  faculdade: "faculdade",
+  hospital: "hospital",
+  prefeitura: "prefeitura",
+  templo: "templo",
+  delegacia: "delegacia",
+  bombeiros: "bombeiros",
+  professor: undefined,
+};
+
+/** Máquinas dos prédios de serviço da Fase D (postos do mercado de trabalho). */
+const SERVICE_MACHINES: Record<"hospital" | "prefeitura" | "templo" | "delegacia" | "bombeiros", string[]> = {
+  hospital: ["Leito 1", "Leito 2", "Leito 3", "Leito 4"],
+  prefeitura: ["Atendimento 1", "Atendimento 2"],
+  templo: ["Salão"],
+  delegacia: ["Plantão 1", "Plantão 2"],
+  bombeiros: ["Viatura 1", "Viatura 2"],
+};
+
+function projectLabelFor(project: ConstructionProject): string {
+  if (project.kind === "casa" && project.houseId) return `casa ${houseLabelFor(project.houseId)}`;
+  return PROJECT_SPECS[project.kind].label;
+}
+
+/** Marca a obra como parada (só registra no log quando o motivo muda). */
+function setProjectStalled(project: ConstructionProject, reason: string, log: (message: string) => void): void {
+  if (project.stalledReason === reason) return;
+  project.stalledReason = reason;
+  log(`Obra parada: ${projectLabelFor(project)} — ${reason}.`);
+}
+
+/**
+ * Encomenda a obra da demanda (Fase D, §7.1–7.2): patrocinador com o custo
+ * total, lote livre (ou quarteirão novo) e canteiro criado. Sem dinheiro,
+ * a demanda espera "aguardando financiamento"; sem lote, "sem lote —
+ * cidade cheia". O lote vazio vira residencial/serviço na encomenda (o
+ * canteiro já ocupa o lote) e a grade de navegação é reconstruída.
+ */
+function commissionProject(world: WorldState, growth: GrowthState, demand: HousingDemand, log: (message: string) => void): ConstructionProject | undefined {
+  const kind = DEMAND_PROJECT_KIND[demand.kind];
+  if (!kind) return undefined;
+  const spec = PROJECT_SPECS[kind];
+  const cost = projectCostFor(kind);
+  const sponsorHomeId = kind === "casa"
+    ? demand.familyHomeId
+    : richestFamilyHomeId(world);
+  if (!sponsorHomeId || familyMoneyFor(world, sponsorHomeId) < cost) {
+    if (demand.detail !== "aguardando financiamento") demand.detail = "aguardando financiamento";
+    return undefined;
+  }
+  let lotId: string;
+  if (kind === "sala-escola") {
+    lotId = "escola";
+  } else {
+    const lot = nextEmptyLotForProject(new Set());
+    if (!lot) {
+      if (demand.detail !== "sem lote — cidade cheia") demand.detail = "sem lote — cidade cheia";
+      return undefined;
+    }
+    const newLotId = kind === "casa" ? nextHouseIdFor(world) : uniqueServiceLotId(world, kind);
+    const renamed = renameLotForConstruction(lot.id, newLotId, spec.buildingName);
+    if (!renamed) return undefined;
+    renamed.use = kind === "casa" ? "residencial" : "serviço";
+    lotId = newLotId;
+    rebuildNavigationGrid();
+  }
+  if (kind === "casa") {
+    world.houses.push(createUnderConstructionHouseRecord(lotId, world.day, cost));
+  }
+  const project: ConstructionProject = {
+    id: `obra-${growth.projects.length + 1}`,
+    kind,
+    lotId,
+    houseId: kind === "casa" ? lotId : undefined,
+    stageIndex: 0,
+    daysWorkedThisStage: 0,
+    materialPaid: { madeira: 0, pedra: 0 },
+    sponsorHomeId,
+    startedDay: world.day,
+    demandId: demand.id,
+    moverIds: demand.moverIds?.length ? [...demand.moverIds] : undefined,
+  };
+  growth.projects.push(project);
+  demand.status = "em-obra";
+  demand.projectId = project.id;
+  log(`Obra encomendada: ${projectLabelFor(project)} (R$ ${cost}, patrocínio da casa ${houseLabelFor(sponsorHomeId)}) — fundação começa hoje.`);
+  return project;
+}
+
+/**
+ * Entrega da obra (Fase D, §7.2–7.6): a casa vira pronta (progresso 100) e
+ * o casal que esperava se muda no mesmo dia; a sala vira máquina nova na
+ * escola; a faculdade ganha o prédio (as matérias abrem na matrícula do
+ * dia seguinte); hospital/prefeitura/templo/delegacia/bombeiros viram
+ * fábrica de serviço com postos. Devolve a casa entregue, ou null.
+ */
+function deliverProject(world: WorldState, growth: GrowthState, project: ConstructionProject, log: (message: string) => void): HouseRecord | null {
+  const spec = PROJECT_SPECS[project.kind];
+  const demand = growth.demands.find((item) => item.id === project.demandId);
+  if (demand) demand.status = "atendida";
+  if (project.kind === "casa" && project.houseId) {
+    const house = world.houses.find((item) => item.id === project.houseId);
+    if (house) {
+      house.constructionProgress = 100;
+      house.builtDay = world.day;
+      // História da cidade (Fase F, §9.4): a primeira casa entregue por
+      // demanda é um marco — as seguintes não duplicam (dedup por tipo).
+      if (recordMilestone(world.milestones, world.day, "primeira-casa",
+        `Primeira casa entregue — ${projectLabelFor(project)}`)) {
+        log(`Marco da cidade: a primeira casa construída por demanda ficou pronta (${projectLabelFor(project)}).`);
+      }
+    }
+    if (project.moverIds?.length) {
+      const lot = houseLotById(project.houseId) ?? cityLayout.houses[0];
+      const door = homeDoor(lot);
+      const movers = project.moverIds
+        .map((id) => world.residents.find((resident) => resident.id === id))
+        .filter((resident): resident is Resident => resident !== undefined && resident.alive);
+      for (const mover of movers) {
+        mover.homeId = project.houseId;
+        mover.movedOutDay = world.day;
+        mover.position = { x: door.x, z: door.z };
+        mover.path = [];
+        mover.destination = undefined;
+        if (mover.location === "home") {
+          mover.location = "city";
+          mover.state = "idle";
+        }
+      }
+      if (movers.length > 0) {
+        log(movers.length > 1
+          ? `${movers[0].name} e ${movers[1].name} se mudaram para a ${projectLabelFor(project)} — obra entregue.`
+          : `${movers[0].name} se mudou para a ${projectLabelFor(project)} — obra entregue.`);
+      }
+    } else {
+      log(`${projectLabelFor(project)} entregue — pronta para morar.`);
+    }
+    return house ?? null;
+  }
+  if (project.kind === "sala-escola") {
+    const school = world.factories.find((factory) => factory.id === "escola");
+    if (school) {
+      const roomNumber = school.machines.length + 1;
+      school.machines.push({
+        id: `escola-machine-${roomNumber}`,
+        name: `Sala ${roomNumber}`,
+        level: 1,
+        progress: 0,
+        status: "idle",
+      });
+    }
+    log(`Sala nova da escola pronta — a turma tem mais uma sala (agora ${schoolRoomsFor(world)}).`);
+    return null;
+  }
+  if (project.kind === "faculdade") {
+    growth.college.buildingDeliveredDay = world.day;
+    growth.buildings.push({ id: project.lotId, kind: "faculdade", lotId: project.lotId, name: "Faculdade", deliveredDay: world.day });
+    log("Faculdade entregue — as aulas começam quando houver professor por matéria.");
+    return null;
+  }
+  const factory = createServiceFactory(project.lotId, spec.buildingName ?? spec.label, SERVICE_MACHINES[project.kind as keyof typeof SERVICE_MACHINES]);
+  world.factories.push(factory);
+  growth.buildings.push({ id: project.lotId, kind: project.kind, lotId: project.lotId, name: spec.buildingName ?? spec.label, deliveredDay: world.day });
+  log(`${spec.buildingName ?? spec.label} entregue — o serviço começa quando houver quem trabalhe nele.`);
+  return null;
+}
+
+export function advanceConstruction(world: WorldState, log: (message: string) => void): HouseRecord | null {
+  const growth = world.growth ?? (world.growth = createGrowthState());
+  const alive = world.residents.filter((resident) => resident.alive);
+  const rooms = schoolRoomsFor(world);
+  const students = schoolStudentsFor(world);
+  const teachers = schoolTeachersFor(world);
+  const beds = clinicBedsFor(world);
+  const sick = sickCountFor(world);
+  const hasService = (kind: ProjectKind) =>
+    growth.buildings.some((building) => building.kind === kind)
+    || growth.projects.some((project) => project.kind === kind && project.stageIndex < PROJECT_STAGES.length);
+
+  // Necessidades de moradia: primeiro dia de cada uma (invariante dos 90 dias).
+  const needs = currentHousingNeeds(world);
+  const needKeys = new Set(needs.map((need) => need.key));
+  for (const need of needs) {
+    if (growth.housingNeedSince[need.key] === undefined) growth.housingNeedSince[need.key] = world.day;
+  }
+  for (const key of Object.keys(growth.housingNeedSince)) {
+    if (!needKeys.has(key)) delete growth.housingNeedSince[key];
+  }
+
+  // Demandas (Fase D, §7.1): a necessidade vira registro no HUD — sem
+  // demanda, ninguém sabe que falta casa, sala, leito ou professor.
+  for (const need of needs) {
+    registerGrowthDemand(growth, "moradia", need.key, need.label, need.detail, world.day,
+      { moverIds: need.moverIds, familyHomeId: need.familyHomeId });
+  }
+  if (students > rooms * SCHOOL_ROOM_CAPACITY) {
+    registerGrowthDemand(growth, "sala-escola", "sala-escola",
+      "turma lotada — falta sala", `${students} alunos para ${rooms} sala(s)`, world.day);
+  }
+  if (students > teachers * SCHOOL_ROOM_CAPACITY) {
+    registerGrowthDemand(growth, "professor", "professor",
+      "turma esperando professor", `${students} alunos para ${teachers} professor(es)`, world.day);
+  }
+  if (!hasService("hospital") && (sick > beds || alive.length >= 40)) {
+    registerGrowthDemand(growth, "hospital", "hospital",
+      "posto lotado — falta hospital",
+      sick > beds ? `${sick} doentes para ${beds} leito(s)` : `${alive.length} moradores e só ${beds} leito(s) no posto`,
+      world.day);
+  }
+  if (!hasService("prefeitura") && alive.length >= 50) {
+    registerGrowthDemand(growth, "prefeitura", "prefeitura",
+      "cidade grande — falta prefeitura", `${alive.length} moradores`, world.day);
+  }
+  if (growth.college.buildingDeliveredDay === undefined && !hasService("faculdade")) {
+    const teachersAvailable = world.residents.some((resident) => canTeachCollegeSubject({
+      id: resident.id, alive: resident.alive, ageYears: resident.ageYears, skills: resident.skills,
+      higherTrack: resident.higherTrack, higherDays: resident.higherDays,
+    }));
+    if (teachersAvailable && collegeApplicantsFor(world).length > 0) {
+      registerGrowthDemand(growth, "faculdade", "faculdade",
+        "jovens querendo faculdade", "há professor e aluno — falta o prédio", world.day);
+    }
+  }
+  if (!hasService("templo") && alive.length >= 25) {
+    const funders = alive.filter((resident) => resident.ageYears >= 18 && resident.money >= 100).length;
+    if (funders >= 8) {
+      registerGrowthDemand(growth, "templo", "templo",
+        "comunidade pedindo templo", `${funders} adultos podem financiar`, world.day);
+    }
+  }
+  if (!hasService("delegacia") && growth.occurrences.length >= 1) {
+    registerGrowthDemand(growth, "delegacia", "delegacia",
+      "ocorrência na cidade — falta delegacia", `${growth.occurrences.length} ocorrência(s) registrada(s)`, world.day);
+  }
+  if (!hasService("bombeiros") && growth.occurrences.length >= 2) {
+    registerGrowthDemand(growth, "bombeiros", "bombeiros",
+      "ocorrências na cidade — faltam bombeiros", `${growth.occurrences.length} ocorrências registradas`, world.day);
+  }
+
+  // Encomendas: demanda aguardando vira obra quando há patrocinador e lote
+  // (moradia primeiro, depois os serviços — a ordem é a de registro).
+  for (const demand of growth.demands.filter((item) => item.status === "aguardando")) {
+    commissionProject(world, growth, demand, log);
+  }
+
+  // Obras por etapas (Fase D, §7.2): fundação → paredes → telhado →
+  // acabamento. O material da etapa é comprado do estoque real no início
+  // dela (mata/pedreira, preço-base, pago ao produtor); a diária do
+  // pedreiro é paga todo dia. Sem material, pedreiro ou dinheiro, a obra
+  // para no estágio — com andaime visível e o motivo no HUD.
+  let deliveredHouse: HouseRecord | null = null;
+  const busyBuilders = new Set<string>();
+  for (const project of growth.projects) {
+    if (project.stageIndex >= PROJECT_STAGES.length) continue;
+    const spec = PROJECT_SPECS[project.kind];
+    let builder = project.builderId
+      ? world.residents.find((resident) => resident.id === project.builderId)
+      : undefined;
+    if (!builder?.alive || builder.ageYears < 18 || !builder.skills.includes("alvenaria") || busyBuilders.has(builder.id)) {
+      const picked = pickProjectBuilder(
+        world.residents
+          .filter((resident) => !busyBuilders.has(resident.id))
+          .map((resident) => ({
+            id: resident.id, alive: resident.alive, ageYears: resident.ageYears,
+            jobFactoryId: resident.jobFactoryId, wagePerHour: resident.wagePerHour,
+            profession: resident.profession, skills: resident.skills,
+          })),
+      );
+      if (!picked) { setProjectStalled(project, "falta pedreiro", log); continue; }
+      project.builderId = picked;
+      builder = world.residents.find((resident) => resident.id === picked)!;
+    }
+    busyBuilders.add(builder.id);
+
+    const stageMaterial = spec.stageMaterials[project.stageIndex];
+    const paidBeforeStage = spec.stageMaterials.slice(0, project.stageIndex)
+      .reduce((sum, material) => ({ madeira: sum.madeira + material.madeira, pedra: sum.pedra + material.pedra }), { madeira: 0, pedra: 0 });
+    const needMadeira = stageMaterial.madeira - (project.materialPaid.madeira - paidBeforeStage.madeira);
+    const needPedra = stageMaterial.pedra - (project.materialPaid.pedra - paidBeforeStage.pedra);
+    if (needMadeira > 0 || needPedra > 0) {
+      const mata = world.factories.find((factory) => factory.id === "mata");
+      const pedreira = world.factories.find((factory) => factory.id === "pedreira");
+      if ((mata?.inventory.madeira ?? 0) < needMadeira) { setProjectStalled(project, "falta madeira", log); continue; }
+      if ((pedreira?.inventory.pedra ?? 0) < needPedra) { setProjectStalled(project, "falta pedra", log); continue; }
+      const materialCost = needMadeira * PROJECT_MATERIAL_PRICES.madeira + needPedra * PROJECT_MATERIAL_PRICES.pedra;
+      if (!project.sponsorHomeId || !chargeFamily(world, project.sponsorHomeId, materialCost)) {
+        setProjectStalled(project, "sem dinheiro do patrocinador", log);
+        continue;
+      }
+      if (mata && needMadeira > 0) {
+        mata.inventory.madeira -= needMadeira;
+        mata.money += needMadeira * PROJECT_MATERIAL_PRICES.madeira;
+      }
+      if (pedreira && needPedra > 0) {
+        pedreira.inventory.pedra -= needPedra;
+        pedreira.money += needPedra * PROJECT_MATERIAL_PRICES.pedra;
+      }
+      project.materialPaid.madeira += needMadeira;
+      project.materialPaid.pedra += needPedra;
+    }
+    if (!project.sponsorHomeId || !payProjectBuilder(world, project.sponsorHomeId, builder.id, PROJECT_LABOR_PER_DAY)) {
+      setProjectStalled(project, "sem dinheiro do patrocinador", log);
+      continue;
+    }
+    if (project.stalledReason !== undefined) {
+      project.stalledReason = undefined;
+      log(`Obra retomada: ${projectLabelFor(project)} — etapa ${project.stageIndex + 1} de ${PROJECT_STAGES.length}.`);
+    }
+    project.daysWorkedThisStage += 1;
+    // O registro da casa acompanha o progresso da obra (o cliente desenha
+    // o andaime por ele); a entrega põe 100 em deliverProject.
+    if (project.kind === "casa" && project.houseId) {
+      const house = world.houses.find((item) => item.id === project.houseId);
+      if (house) house.constructionProgress = projectProgressFor(project);
+    }
+    if (project.daysWorkedThisStage < spec.stageDays[project.stageIndex]) continue;
+    const finishedStage = PROJECT_STAGES[project.stageIndex];
+    project.stageIndex += 1;
+    project.daysWorkedThisStage = 0;
+    if (project.stageIndex >= PROJECT_STAGES.length) {
+      const delivered = deliverProject(world, growth, project, log);
+      if (delivered && !deliveredHouse) deliveredHouse = delivered;
+    } else {
+      log(`${projectLabelFor(project)}: etapa ${PROJECT_STAGE_LABELS[finishedStage]} concluída.`);
+    }
+  }
+
+  // Demandas aguardando cuja necessidade sumiu sozinha (a família se mudou
+  // por outro caminho, a turma esvaziou) não ficam penduradas no HUD.
+  for (const demand of growth.demands) {
+    if (demand.status !== "aguardando") continue;
+    if (demand.kind === "moradia" && !needKeys.has(demand.key)) demand.status = "atendida";
+    else if (demand.kind === "sala-escola" && students <= rooms * SCHOOL_ROOM_CAPACITY) demand.status = "atendida";
+    else if (demand.kind === "professor" && students <= teachers * SCHOOL_ROOM_CAPACITY) demand.status = "atendida";
+    else if (demand.kind === "hospital" && sick <= beds && alive.length < 40) demand.status = "atendida";
+    else if (demand.kind === "faculdade" && growth.college.buildingDeliveredDay !== undefined) demand.status = "atendida";
+  }
+  return deliveredHouse;
 }
 
 /**
@@ -1846,11 +2059,16 @@ export function advanceSecondCity(world: WorldState, log: (message: string) => v
     partnerId: undefined,
     relationshipDay: undefined,
     parentIds: [],
+    // Fase E: migrante sem pais conhecidos — aparência derivada do id.
+    appearance: appearanceForId(id),
     homeId: target.id,
     jobFactoryId: "",
-    position: { x: door.x, z: door.z },
+    // Migrante chega dentro de casa (Fase B): posição no seu canto, não na porta.
+    position: homeInteriorSlot(houseLotById(target.id)!, world.residents.filter((item) => item.homeId === target.id).length),
     path: [],
     location: "home",
+    insideId: target.id,
+    collisionRadius: collisionRadiusFor(id, ageYears),
     state: "idle",
     thought: "recém-chegado de barco",
     needs: { energy: 80, hunger: 75, fun: 60, social: 60 },
@@ -1893,8 +2111,13 @@ export function advanceSecondCity(world: WorldState, log: (message: string) => v
     saleTotal: 0,
     lastSaleDay: 0,
     rentalIncomeTotal: 0,
+    skills: [],
   };
   world.residents.push(migrant);
+  // O migrante traz dinheiro de fora para a cidade (Fase C): entra no
+  // livro-caixa externo, para a conservação do dinheiro não contar a
+  // chegada dele como "dinheiro do nada".
+  recordExternalIn(world, migrant.money);
   city.population = Math.max(0, city.population - 1);
   city.migrantsIn += 1;
   log(`Chegou de barco de ${city.name}: ${migrant.name}, ${ageYears} anos (${PROFESSION_LABELS[profession]}), morando na ${houseLabelFor(target.id)}.`);
@@ -2132,6 +2355,18 @@ export function advanceSecondCityServices(world: WorldState, log: (message: stri
   const wasActive = new Set(Array.isArray(city.services) ? city.services : []);
   const next: SettlementServiceId[] = [];
   let spent = 0;
+  // Calibragem da Fase C (limitação da Fase A): os serviços rodam antes
+  // das obras no dia 1º e custam mais que o imposto líquido do mês — sem
+  // reserva, drenavam a tesouraria antes dos R$ 150 do poço e nenhuma obra
+  // começava. A próxima obra do catálogo tem o custo reservado: os serviços
+  // só usam o que passa da reserva; com obra em andamento, não há reserva.
+  const nextWork = city.currentWork ? undefined : nextSettlementWorkFor({
+    houses: city.houses,
+    marketDay: city.marketDay,
+    worksBuilt: city.worksBuilt,
+    currentWorkId: undefined,
+  });
+  const workReserve = nextWork ? nextWork.cost : 0;
   for (const service of SETTLEMENT_SERVICES) {
     const active = wasActive.has(service.id);
     if (service.requiresSchool && city.schoolDay === undefined) {
@@ -2142,14 +2377,14 @@ export function advanceSecondCityServices(world: WorldState, log: (message: stri
     }
     // Custo do tamanho atual do povoado (v0.58.0): base + por morador/casa.
     const cost = settlementServiceMonthlyCostFor(service.id, city.population, city.houses);
-    if (city.treasury - spent >= cost) {
+    if (city.treasury - workReserve - spent >= cost) {
       next.push(service.id);
       spent += cost;
       if (!active) {
         log(`O povoado de ${city.name} contratou ${service.article} ${service.label} — R$ ${cost}/mês da tesouraria (${service.effect}).`);
       }
     } else if (active) {
-      log(`O povoado de ${city.name} cancelou ${service.article} ${service.label} — a tesouraria (R$ ${city.treasury - spent}) não cobre os R$ ${cost} do mês.`);
+      log(`O povoado de ${city.name} cancelou ${service.article} ${service.label} — a tesouraria (R$ ${city.treasury - workReserve - spent}) não cobre os R$ ${cost} do mês.`);
     }
   }
   city.treasury -= spent;
@@ -2209,6 +2444,9 @@ export function advanceTrade(world: WorldState, log: (message: string) => void) 
         : Math.round(shipment.exportRevenue * share);
       factory.money += amount;
       factory.revenueTotal += amount;
+      // A receita do barco é dinheiro de fora entrando na cidade (Fase C):
+      // entra no livro-caixa externo, para a conservação do dinheiro.
+      recordExternalIn(world, amount);
       credited += amount;
     });
     let deliveredImportUnitsTotal = 0;
@@ -2426,35 +2664,52 @@ export function advanceLife(world: WorldState, log: (message: string) => void) {
 
   // Segunda cidade (v0.43.0, Fase 7): fundação por demanda na Ilha da
   // Gaivota e migração de barco nos dois sentidos.
-  advanceSecondCity(world, log);
+  // DESLIGADA no modelo final (PLANO-FINAL §2.2/§13 — volta depois da
+  // 1.4.0): `SECOND_CITY_ENABLED = false` em shared/secondCity.ts. O
+  // código segue inteiro e testado; só o motor diário não o aciona.
+  if (SECOND_CITY_ENABLED) {
+    advanceSecondCity(world, log);
+  }
 
   // Crescimento do povoado (v0.45.0, Fase 7): nascimentos, mais uma casa
   // por dia até abrigar a população, mercado com 3 casas e escolinha com 6.
-  advanceSecondCityGrowth(world, log);
+  if (SECOND_CITY_ENABLED) {
+    advanceSecondCityGrowth(world, log);
+  }
 
   // Governo local do povoado (v0.46.0, Fase 7): imposto e manutenção no
   // dia 1º do mês, eleição a cada 4 anos com rodízio entre os fundadores.
-  advanceSecondCityGovernment(world, log);
+  if (SECOND_CITY_ENABLED) {
+    advanceSecondCityGovernment(world, log);
+  }
 
   // Serviços do povoado (v0.57.0, Fase 7): assinaturas mensais pagas pela
   // tesouraria no dia 1º — depois do imposto do mês (para o imposto de hoje
   // já contar) e antes das obras (para o compromisso mensal ter prioridade
   // sobre começar obra nova).
-  advanceSecondCityServices(world, log);
+  if (SECOND_CITY_ENABLED) {
+    advanceSecondCityServices(world, log);
+  }
 
   // Comércio entre cidades (v0.44.0, Fase 7): barco semanal com o excedente
   // das fábricas e a matéria-prima que a segunda cidade vende.
-  advanceTrade(world, log);
+  if (SECOND_CITY_ENABLED) {
+    advanceTrade(world, log);
+  }
 
   // Especialização dinâmica do povoado (v0.50.0, Fase 7): revisão anual
   // da vocação conforme a demanda acumulada do comércio — depois do
   // comércio do dia, para a chegada de hoje já contar no ciclo.
-  advanceSecondCitySpecialization(world, log);
+  if (SECOND_CITY_ENABLED) {
+    advanceSecondCitySpecialization(world, log);
+  }
 
   // Obras do povoado (v0.53.0, Fase 7): a tesouraria financia uma obra
   // por vez — depois da revisão anual, para a transição de vocação de
   // hoje (R$ 200) ter prioridade sobre a obra do dia.
-  advanceSecondCityWorks(world, log);
+  if (SECOND_CITY_ENABLED) {
+    advanceSecondCityWorks(world, log);
+  }
 
   // Sair da casa dos pais (v0.8.0): adulto que ainda mora com um dos pais e
   // cumpre a regra (casal jovem sai junto; solteiro 22+ com emprego) muda para
@@ -2564,11 +2819,19 @@ export function advanceLife(world: WorldState, log: (message: string) => void) {
       partnerId: undefined,
       relationshipDay: undefined,
       parentIds: [mother.id, partner.id],
+      // Fase E: o bebê herda pele/cabelo/porte dos pais, com variação.
+      appearance: inheritedAppearanceForId(id, 0, [
+        mother.appearance ?? appearanceForId(mother.id),
+        partner.appearance ?? appearanceForId(partner.id),
+      ]),
       homeId: mother.homeId,
       jobFactoryId: "",
-      position: { x: door.x + (seq % 2 ? 0.3 : -0.3), z: door.z },
+      // Bebê nasce dentro de casa (Fase B): no seu canto, não na porta.
+      position: homeInteriorSlot(houseLotById(mother.homeId)!, world.residents.filter((item) => item.homeId === mother.homeId).length),
       path: [],
       location: "home",
+      insideId: mother.homeId,
+      collisionRadius: collisionRadiusFor(id, 0),
       state: "sleeping",
       thought: "bebê recém-nascido",
       needs: { energy: 80, hunger: 75, fun: 60, social: 60 },
@@ -2617,6 +2880,7 @@ export function advanceLife(world: WorldState, log: (message: string) => void) {
       lastSaleDay: 0,
       // Bebê nunca recebeu aluguel de segunda moradia (v31).
       rentalIncomeTotal: 0,
+      skills: [],
     };
     world.residents.push(baby);
     mother.lastBirthDay = world.day;
@@ -2635,6 +2899,11 @@ export function advanceDay(world: WorldState, log: (message: string) => void) {
   const date = dateFromAbsoluteDay(world.day);
   world.year = date.year;
   world.month = date.month;
+  if (!world.growth) world.growth = createGrowthState();
+  // Faculdade (Fase D, §7.5): os professores por matéria são recalculados
+  // todo dia — quem morre, aposenta ou conclui a faculdade muda o quadro,
+  // e matéria sem professor fecha na hora (sem inventar professor).
+  refreshCollegeTeachers(world);
 
   for (const resident of world.residents) {
     if (!resident.alive) continue;
@@ -2649,16 +2918,55 @@ export function advanceDay(world: WorldState, log: (message: string) => void) {
       if (resident.ageYears === 65) log(`${resident.name} se aposentou.`);
       if (resident.educationLevel === "concluido" && previousLevel !== "concluido") {
         log(`${resident.name} concluiu os estudos.`);
+        // História da cidade (Fase F, §9.4): a primeira turma formada é
+        // o primeiro morador a concluir os estudos depois da fundação.
+        if (recordMilestone(world.milestones, world.day, "primeira-turma",
+          `Primeira turma formada — ${resident.name} concluiu os estudos`)) {
+          log(`Marco da cidade: a primeira turma se formou (${resident.name}).`);
+        }
       } else if (resident.educationLevel === "medio" && previousLevel === "fundamental") {
         log(`${resident.name} entrou para o ensino médio.`);
       }
     }
-    // v8: jovem de 18–24 anos com o médio concluído entra para o curso
-    // técnico ou a faculdade (trilha determinística pelo id). Quem foi
-    // presumido sem trilha na migração também pode entrar pela janela.
+    // Faculdade (Fase D, §7.5): matrícula quando há prédio e matéria
+    // aberta (a com menos alunos); frequência conta 1 dia por dia, como a
+    // escola; aos 1460 dias, forma-se na matéria aberta — se a matéria
+    // fechou (sem professor), espera sem se formar e o HUD mostra o motivo.
+    const growth = world.growth;
     if (resident.higherTrack === "nenhum" && canEnrollHigherEd(resident)) {
-      resident.higherTrack = higherTrackForId(resident.id);
-      log(`${resident.name} entrou para ${resident.higherTrack === "tecnico" ? "o curso técnico" : "a faculdade"}.`);
+      const open = openCollegeSubjects(growth.college.teachers);
+      if (growth.college.buildingDeliveredDay !== undefined && open.length > 0) {
+        const counts = new Map<SubjectId, number>();
+        for (const other of world.residents) {
+          if (other.alive && other.higherTrack === "faculdade" && other.higherSubject) {
+            counts.set(other.higherSubject, (counts.get(other.higherSubject) ?? 0) + 1);
+          }
+        }
+        const subject = [...open].sort((a, b) => (counts.get(a) ?? 0) - (counts.get(b) ?? 0))[0];
+        resident.higherTrack = "faculdade";
+        resident.higherSubject = subject;
+        resident.higherDays = 0;
+        resident.lastHigherDay = world.day;
+        log(`${resident.name} se matriculou na faculdade (${COLLEGE_SUBJECT_LABELS[subject]}).`);
+      }
+    }
+    if (resident.higherTrack === "faculdade" && resident.higherSubject) {
+      const subject = resident.higherSubject;
+      const graduated = growth.college.graduates[resident.id] !== undefined;
+      if (!graduated && resident.lastHigherDay !== world.day) {
+        resident.higherDays += 1;
+        resident.lastHigherDay = world.day;
+      }
+      if (!graduated && resident.higherDays >= FACULDADE_COMPLETION_DAYS) {
+        if (openCollegeSubjects(growth.college.teachers).includes(subject)) {
+          growth.college.graduates[resident.id] = subject;
+          delete growth.college.graduationWaits[resident.id];
+          log(`${resident.name} se formou na faculdade (${COLLEGE_SUBJECT_LABELS[subject]}).`);
+        } else if (!growth.college.graduationWaits[resident.id]) {
+          growth.college.graduationWaits[resident.id] = { subject, sinceDay: world.day };
+          log(`${resident.name} concluiu a faculdade mas ${collegeWaitingLabel(subject)} para se formar.`);
+        }
+      }
     }
     // A profissão acompanha a escolaridade (ex.: concluiu o médio → operador),
     // com o salário ajustado uma vez pela mudança de multiplicador.
@@ -2671,6 +2979,17 @@ export function advanceDay(world: WorldState, log: (message: string) => void) {
     }
   }
   advanceLife(world, log);
+
+  // História da cidade (Fase F, §9.4): marcos de população ao cruzar cada
+  // limiar — contados depois de advanceLife, quando nascimentos, mortes e
+  // migrações do dia já entraram.
+  const aliveNow = world.residents.filter((resident) => resident.alive).length;
+  for (const threshold of populationMilestonesCrossed(aliveNow)) {
+    if (recordMilestone(world.milestones, world.day, "populacao",
+      `Cidade chegou a ${threshold} moradores`, String(threshold))) {
+      log(`Marco da cidade: ${threshold} moradores vivendo na cidade.`);
+    }
+  }
 
   if (date.year !== previous.year) {
     log(`Começou o ano ${date.year}.`);
@@ -2698,4 +3017,7 @@ export function tickWorld(world: WorldState) {
   tickResidents(world, log);
   tickFactories(world, log);
   tickMarket(world, log);
+  // Economia visível (Fase C): preço do dia, importações, recuperação de
+  // escassez e base da conservação do dinheiro.
+  tickEconomy(world, log);
 }

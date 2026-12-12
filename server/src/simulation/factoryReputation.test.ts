@@ -52,58 +52,54 @@ assert.equal(normalizeReputation(Number.NaN), 50, "NaN vira o padrão 50");
 assert.equal(normalizeReputation("alta"), 50, "texto vira o padrão 50");
 assert.equal(normalizeReputation(undefined), 50, "ausente vira o padrão 50");
 
-// Migração v42→v43: save antigo ganha reputação 50 por fábrica; reputação
-// guardada é preservada e valor inválido é normalizado sem rejeitar o save.
+// Migração v42 (Fase A): save antigo não migra — migrateWorld retorna null.
+// (A normalização de reputação não existe mais: o migrateWorld v1 só espalha
+// o save e corrige campos de topo.)
 const legacyV42 = JSON.parse(JSON.stringify(createWorld())) as Record<string, unknown>;
 legacyV42.version = 42;
-const legacyFactories = legacyV42.factories as Record<string, unknown>[];
-delete legacyFactories[0].reputation;
-legacyFactories[1].reputation = 88;
-legacyFactories[2].reputation = 500;
-const migratedV43 = migrateWorld(legacyV42);
-assert.ok(migratedV43, "save v42 migra para v43");
-assert.equal(migratedV43.version, 44);
-assert.equal(migratedV43.factories[0].reputation, 50, "save antigo começa em 50");
-assert.equal(migratedV43.factories[1].reputation, 88, "reputação guardada é preservada");
-assert.equal(migratedV43.factories[2].reputation, 100, "reputação inválida é presa a 100");
+assert.equal(migrateWorld(legacyV42), null, "save v42 não migra");
+// Reputação inicial do kit: toda fábrica nasce em 50.
+assert.ok(createWorld().factories.every((factory) => factory.reputation === 50),
+  "kit nasce com reputação 50 em todas as fábricas");
 
 // Reputação mensal: equipe nota 90 sobe 3 no dia 1º, não muda fora do
 // dia 1º, fábrica sem equipe não muda e só a mudança de faixa gera evento.
 const reputationWorld = createWorld();
 reputationWorld.day = 1;
-const mina = reputationWorld.factories.find((factory) => factory.id === "mina")!;
+const usina = reputationWorld.factories.find((factory) => factory.id === "usina")!;
 for (const resident of reputationWorld.residents) {
-  if (resident.jobFactoryId === "mina") resident.performance = 90;
+  if (resident.jobFactoryId === "usina") resident.performance = 90;
   else resident.performance = 60;
 }
 advanceFactoryReputation(reputationWorld, () => {});
-assert.equal(mina.reputation, 53, "equipe 90 sobe 3 no dia 1º");
+assert.equal(usina.reputation, 53, "equipe 90 sobe 3 no dia 1º");
 reputationWorld.day = 2;
 advanceFactoryReputation(reputationWorld, () => {});
-assert.equal(mina.reputation, 53, "fora do dia 1º a reputação não muda");
+assert.equal(usina.reputation, 53, "fora do dia 1º a reputação não muda");
 reputationWorld.day = 32;
 for (const resident of reputationWorld.residents) {
-  if (resident.jobFactoryId === "mina") resident.jobFactoryId = "";
+  if (resident.jobFactoryId === "usina") resident.jobFactoryId = "";
 }
 advanceFactoryReputation(reputationWorld, () => {});
-assert.equal(mina.reputation, 53, "fábrica sem equipe não muda");
+assert.equal(usina.reputation, 53, "fábrica sem equipe não muda");
 const bandWorld = createWorld();
 bandWorld.day = 1;
-const fundicao = bandWorld.factories.find((factory) => factory.id === "fundicao")!;
-fundicao.reputation = 69;
+const oficina = bandWorld.factories.find((factory) => factory.id === "oficina")!;
+oficina.reputation = 69;
 for (const resident of bandWorld.residents) {
-  resident.performance = resident.jobFactoryId === "fundicao" ? 90 : 60;
+  resident.performance = resident.jobFactoryId === "oficina" ? 90 : 60;
 }
 const bandLogs: string[] = [];
 advanceFactoryReputation(bandWorld, (message) => bandLogs.push(message));
-assert.equal(fundicao.reputation, 72, "69 + 3 cruza para excelente");
+assert.equal(oficina.reputation, 72, "69 + 3 cruza para excelente");
 assert.equal(bandLogs.length, 1, "mudança de faixa gera 1 evento");
 assert.ok(bandLogs[0].includes("excelente"), "evento cita a faixa nova");
 
 // Limiar da prova com reputação: procura um (morador, dia) com nota
-// entre 55 e 59 na Componentes (limiar base 60) e candidatura nesse dia
-// — a menor nota da Mina é 58, então a faixa 30–34 não existe no mundo
-// padrão; na Componentes a faixa 55–59 discrimina o ajuste de −5.
+// entre 55 e 59 na Escola (limiar base 60) e candidatura nesse dia —
+// a faixa 55–59 discrimina o ajuste de −5 da reputação 90. (A enfermeira
+// do posto é o caso da seed padrão: dia 7, nota 57 na Escola e 48 no
+// Posto, então com reputação 50 ela não passa em nenhum dos dois.)
 const probeWorld = createWorld();
 let hireCase: { residentId: string; day: number; score: number } | null = null;
 for (let day = 1; day <= 90 && !hireCase; day++) {
@@ -111,7 +107,7 @@ for (let day = 1; day <= 90 && !hireCase; day++) {
     if (resident.profession !== "tecnico" && resident.profession !== "especialista") continue;
     if (!applicationDueToday(resident.id, day)) continue;
     const score = examScoreFor({
-      id: resident.id, factoryId: "componentes", day,
+      id: resident.id, factoryId: "escola", day,
       diligence: resident.personality.diligence,
       profession: resident.profession, requiredProfession: "tecnico",
     });
@@ -126,22 +122,25 @@ const { residentId: hireId, day: hireDay, score: hireScore } = hireCase;
 const setupHireWorld = (reputation: number) => {
   const world = createWorld();
   world.day = hireDay;
-  world.factories.find((factory) => factory.id === "componentes")!.reputation = reputation;
+  world.factories.find((factory) => factory.id === "escola")!.reputation = reputation;
   for (const resident of world.residents) {
     resident.examCooldownUntilDay = resident.id === hireId ? 0 : hireDay + 30;
   }
   const displaced = world.residents.find(
-    (resident) => resident.jobFactoryId === "componentes" && resident.id !== hireId,
+    (resident) => resident.jobFactoryId === "escola" && resident.id !== hireId,
   );
   if (displaced) displaced.jobFactoryId = "";
   const target = world.residents.find((resident) => resident.id === hireId)!;
   target.jobFactoryId = "";
   target.wagePerHour = 0;
+  // Escola (Fase D, §3.1): o posto exige a habilidade de ensino — sem ela,
+  // a vaga nem entra no sorteio e o teste mediria o filtro, não a reputação.
+  if (!target.skills.includes("ensino")) target.skills = [...target.skills, "ensino"];
   return { world, target };
 };
 const { world: goodRepWorld, target: goodRepTarget } = setupHireWorld(90);
 advanceJobMarket(goodRepWorld, () => {});
-assert.equal(goodRepTarget.jobFactoryId, "componentes",
+assert.equal(goodRepTarget.jobFactoryId, "escola",
   `com reputação 90 o limiar cai para 55 e a nota ${hireScore} passa`);
 const { world: plainRepWorld, target: plainRepTarget } = setupHireWorld(50);
 const failLogs: string[] = [];
@@ -151,19 +150,22 @@ assert.equal(plainRepTarget.examCooldownUntilDay, hireDay + 30, "reprovação en
 assert.ok(failLogs.some((message) => message.includes("precisava de 60")),
   "a reprovação cita o limiar base 60");
 
-// Mobilidade por reputação: no mesmo nível técnico, a componentes
-// (reputação 90) escolhe antes da montadora (50); o técnico da Mina
-// troca para a componentes, não para a montadora.
+// Mobilidade por reputação: no mesmo nível técnico, a escola
+// (reputação 90) escolhe antes do posto (50); o técnico da Usina
+// troca para a escola, não para o posto.
 const moveWorld = createWorld();
-const mover = moveWorld.residents.find((resident) => resident.jobFactoryId === "mina")!;
+const mover = moveWorld.residents.find((resident) => resident.jobFactoryId === "usina")!;
 mover.profession = "tecnico";
 mover.personality.diligence = 0.9;
+// A escola exige ensino (Fase D, §3.1); o posto exige saúde — o teste é
+// sobre a reputação escolher primeiro, então o candidato precisa das duas.
+mover.skills = ["ensino", "saude"];
 let moveDay = 1;
 while (!applicationDueToday(mover.id, moveDay)) moveDay++;
 moveWorld.day = moveDay;
-moveWorld.factories.find((factory) => factory.id === "componentes")!.reputation = 90;
-moveWorld.factories.find((factory) => factory.id === "montadora")!.reputation = 50;
-for (const factoryId of ["componentes", "montadora"]) {
+moveWorld.factories.find((factory) => factory.id === "escola")!.reputation = 90;
+moveWorld.factories.find((factory) => factory.id === "posto")!.reputation = 50;
+for (const factoryId of ["escola", "posto"]) {
   const worker = moveWorld.residents.find((resident) => resident.jobFactoryId === factoryId)!;
   worker.jobFactoryId = "";
   worker.examCooldownUntilDay = moveDay + 30;
@@ -172,13 +174,13 @@ for (const resident of moveWorld.residents) {
   resident.examCooldownUntilDay = resident.id === mover.id ? 0 : moveDay + 30;
 }
 advanceJobMarket(moveWorld, () => {});
-assert.equal(mover.jobFactoryId, "componentes",
+assert.equal(mover.jobFactoryId, "escola",
   "no mesmo nível, a maior reputação escolhe primeiro");
 
 // Fumaça: 5 dias de simulação mantêm a versão e a reputação em [0, 100].
 const simWorld = createWorld(777);
 for (let day = 0; day < 5; day++) advanceDay(simWorld, () => {});
-assert.equal(simWorld.version, 44);
+assert.equal(simWorld.version, 1);
 for (const factory of simWorld.factories) {
   assert.ok(factory.reputation >= 0 && factory.reputation <= 100,
     `reputação da ${factory.name} sempre em [0, 100]`);
@@ -186,6 +188,6 @@ for (const factory of simWorld.factories) {
 
 console.log(JSON.stringify({
   hireScore, hireDay, moveDay,
-  minaReputation: mina.reputation, fundicaoReputation: fundicao.reputation,
+  usinaReputation: usina.reputation, oficinaReputation: oficina.reputation,
 }));
 console.log("factory reputation test passed");

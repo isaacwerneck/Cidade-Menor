@@ -111,3 +111,13 @@ npm run build
 ```
 
 O teste simula vários dias e confere produção, vendas, felicidade, necessidades e eventos.
+
+## API do servidor (127.0.0.1:2567)
+
+- `GET /api/world` — o mundo atual (JSON, `version: 1`).
+- `POST /api/control` — `{"action":"pause" | "resume" | "speed" | "reset"}`.
+  `speed` aceita 1, 2, 4 ou 6. **Reset exige confirmação explícita:**
+  `{"action":"reset","confirm":true}` — sem `"confirm":true` o servidor
+  responde HTTP 400 e NÃO reseta (o botão de reset do HUD já envia a
+  confirmação junto com o `window.confirm`). O servidor é local, sem
+  autenticação; a confirmação existe para impedir reset acidental.

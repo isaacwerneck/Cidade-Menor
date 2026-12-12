@@ -22,11 +22,23 @@ const server = createServer((request, response) => {
     request.on("data", (chunk) => { body += chunk; });
     request.on("end", () => {
       try {
-        const control = JSON.parse(body || "{}") as { action?: string; speed?: number };
+        const control = JSON.parse(body || "{}") as { action?: string; speed?: number; confirm?: boolean };
         if (control.action === "pause") world.paused = true;
         if (control.action === "resume") world.paused = false;
         if (control.action === "speed") world.speed = ([1, 2, 4, 6].includes(Number(control.speed)) ? Number(control.speed) : 1) as WorldState["speed"];
-        if (control.action === "reset") world = createWorld();
+        // Reset (correção pós-revisão da Fase F): recriar o mundo apaga o
+        // save — exige confirmação explícita (`{"action":"reset",
+        // "confirm":true}`). Sem ela, rejeita com 400 e NÃO reseta.
+        // Não há autenticação (servidor local, 127.0.0.1); a confirmação
+        // existe para impedir reset acidental por um POST solto.
+        if (control.action === "reset") {
+          if (control.confirm !== true) {
+            response.statusCode = 400;
+            response.end(JSON.stringify({ error: "reset requires confirm: true" }));
+            return;
+          }
+          world = createWorld();
+        }
         saveWorld(world);
         response.end(JSON.stringify(world));
       } catch {

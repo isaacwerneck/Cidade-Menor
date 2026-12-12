@@ -159,6 +159,23 @@ export const SECOND_CITY_UPKEEP_PER_HOUSE_PER_MONTH = 10;
 /** Teto de vereadores do conselho do povoado (v0.46.0). */
 export const SECOND_CITY_COUNCIL_MAX = 5;
 
+/**
+ * Chave da segunda cidade (correção pós-revisão da Fase F, PLANO-FINAL
+ * §2.2/§13): segunda cidade e comércio entre cidades ficam para depois
+ * da 1.4.0 — no modelo final, `advanceDay` NÃO chama nenhum dos avanços
+ * do povoado enquanto esta flag estiver desligada. O código continua
+ * inteiro (funções exportadas, testadas diretamente); só o motor diário
+ * não o aciona. A varredura de balanceamento liga a flag só na variante
+ * B, que exercita o povoado de propósito. Para religar no jogo, trocar
+ * para `true` aqui (fase própria, com decisão do Isaac).
+ */
+export let SECOND_CITY_ENABLED = false;
+
+/** Liga/desliga a segunda cidade no motor diário (testes usam para a variante B). */
+export function setSecondCityEnabled(value: boolean): void {
+  SECOND_CITY_ENABLED = value;
+}
+
 // ---------------------------------------------------------------------------
 // Especialização regional (v0.47.0, Fase 7, RF-27): a especialização deixa
 // de ser só um rótulo de preço e passa a produzir. O povoado produz por
@@ -617,6 +634,10 @@ export const TRADE_DEMAND_WEIGHTS: Record<ItemId, Partial<Record<SecondCitySpeci
   components: { industrial: 1.1, agricola: 1, residencial: 1 },
   vehicles: { turistica: 1.2, residencial: 1.1 },
   gadgets: { agricola: 1.1, turistica: 1.3, residencial: 1.2 },
+  madeira: { industrial: 1, residencial: 1.1 },
+  pedra: { industrial: 1 },
+  comida: { agricola: 1.1, residencial: 1 },
+  pao: { residencial: 1.1, turistica: 1 },
 };
 
 /** Demanda total acumulada no ciclo (soma de todas as especializações). */

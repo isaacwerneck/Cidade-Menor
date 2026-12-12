@@ -1,31 +1,33 @@
 import type { Position } from "./types";
 
 /**
- * Mundo e escala (Fase 0.5, v0.15.0; RF-23/RF-24 de docs/REQUISITOS.md).
+ * Mundo e escala (Fase A do modelo final, v0.66.0; RF-23/RF-24 de docs/REQUISITOS.md).
  *
- * Escala fixa: **1 unidade interna = 100 metros**. A derivação vem da
- * velocidade de andar já existente na simulação (0,2u por tick de 0,25 min
- * simulado = 48u/h): a 100 m/u isso dá 4,8 km/h, colada na referência de
- * ~5 km/h a pé — ou seja, o tempo que o morador já leva para atravessar a
- * cidade passa a ter distância coerente em metros/km, sem mudar o ritmo da
- * simulação. As pegadas dos prédios são esquemáticas (exageradas para
- * leitura na rua); a escala vale para as distâncias entre lugares.
+ * Escala única: **1 unidade interna = 1 metro dentro da cidade**. A cidade
+ * vive em metros (núcleo de ~400 × 300 m, ruas de 7 m, casas de ~8 × 10 m,
+ * pessoas de 1,55–1,90 m). A pé a ~5 km/h, atravessar a cidade leva ~5 min
+ * simulados — a velocidade de andar da simulação é calibrada para isso
+ * (ver WALK_SPEED_PER_TICK em server/src/agents/residents.ts).
  *
- * A ilha é gerada deterministicamente pela seed numa grade de elevação
- * maior que a cidade (360×260 unidades = 36×26 km). O núcleo da cidade
- * atual (52×38u) é achatado como planície construível no centro da ilha:
- * o mundo antigo vira a região inicial, sem trocar o mapa nem as posições
- * de ninguém. A grade não vai no save — é regenerada da seed; no save fica
- * só o resumo (TerrainSummary, save v12).
+ * A ilha em quilômetros é uma **camada macro separada** (o "mapa-múndi"):
+ * a grade de terreno continua em unidades macro de 100 m
+ * (MACRO_METERS_PER_UNIT), com a ilha de 36×26 km. O núcleo da cidade
+ * (400 × 300 m) é achatado como planície construível no centro da ilha.
+ * A grade macro nunca vai no save — é regenerada da seed; no save fica
+ * só o resumo (TerrainSummary, save v1).
  */
 
-export const METERS_PER_UNIT = 100;
+/** Escala única da cidade (Fase A): 1 unidade interna = 1 metro. */
+export const METERS_PER_UNIT = 1;
+/** Escala da camada macro (mapa-múndi): 1 unidade da grade de terreno = 100 m. */
+export const MACRO_METERS_PER_UNIT = 100;
 export const ISLAND_WIDTH_UNITS = 360;
 export const ISLAND_DEPTH_UNITS = 260;
 export const TERRAIN_CELL_UNITS = 4;
-/** Meio tamanho da área achatada da cidade atual na ilha (unidades). */
-export const CORE_HALF_WIDTH_UNITS = 30;
-export const CORE_HALF_DEPTH_UNITS = 22;
+/** Meio tamanho da área achatada da cidade na ilha (unidades macro = 600×500 m):
+ *  cobre o núcleo de 400×300 m com folga para o entorno imediato. */
+export const CORE_HALF_WIDTH_UNITS = 6;
+export const CORE_HALF_DEPTH_UNITS = 5;
 
 export type TerrainKind = "mar" | "praia" | "planicie" | "vale" | "colina" | "montanha";
 export type SoilKind = "areia" | "fertil" | "comum" | "rochoso";
@@ -63,7 +65,8 @@ export interface TerrainGrid {
 
 export interface TerrainSummary {
   seed: number;
-  metersPerUnit: number;
+  /** Escala da grade macro (100 m por unidade) — a cidade usa METERS_PER_UNIT = 1 m. */
+  macroMetersPerUnit: number;
   islandWidthKm: number;
   islandDepthKm: number;
   cityCoreWidthKm: number;
@@ -266,7 +269,7 @@ export function terrainAt(grid: TerrainGrid, x: number, z: number): TerrainSampl
   const h = (c: number, r: number) => grid.heightsMeters[cellIndex(
     grid, Math.max(0, Math.min(grid.cols - 1, c)), Math.max(0, Math.min(grid.rows - 1, r)),
   )];
-  const cellMeters = grid.cellUnits * METERS_PER_UNIT;
+  const cellMeters = grid.cellUnits * MACRO_METERS_PER_UNIT;
   const slopeX = (h(col + 1, row) - h(col - 1, row)) / (2 * cellMeters);
   const slopeZ = (h(col, row + 1) - h(col, row - 1)) / (2 * cellMeters);
   const slope = Math.hypot(slopeX, slopeZ);
@@ -352,11 +355,11 @@ export function summarizeTerrain(grid: TerrainGrid): TerrainSummary {
   const secondaryIsland = secondaryIslandSummaryForSeed(grid.seed);
   return {
     seed: grid.seed,
-    metersPerUnit: METERS_PER_UNIT,
-    islandWidthKm: Math.round((grid.widthUnits * METERS_PER_UNIT / 1000) * 10) / 10,
-    islandDepthKm: Math.round((grid.depthUnits * METERS_PER_UNIT / 1000) * 10) / 10,
-    cityCoreWidthKm: Math.round((CORE_HALF_WIDTH_UNITS * 2 * METERS_PER_UNIT / 1000) * 10) / 10,
-    cityCoreDepthKm: Math.round((CORE_HALF_DEPTH_UNITS * 2 * METERS_PER_UNIT / 1000) * 10) / 10,
+    macroMetersPerUnit: MACRO_METERS_PER_UNIT,
+    islandWidthKm: Math.round((grid.widthUnits * MACRO_METERS_PER_UNIT / 1000) * 10) / 10,
+    islandDepthKm: Math.round((grid.depthUnits * MACRO_METERS_PER_UNIT / 1000) * 10) / 10,
+    cityCoreWidthKm: Math.round((CORE_HALF_WIDTH_UNITS * 2 * MACRO_METERS_PER_UNIT / 1000) * 10) / 10,
+    cityCoreDepthKm: Math.round((CORE_HALF_DEPTH_UNITS * 2 * MACRO_METERS_PER_UNIT / 1000) * 10) / 10,
     seaPercent: Math.round((sea / total) * 1000) / 10,
     buildablePercent: Math.round((buildable / total) * 1000) / 10,
     maxElevationMeters: Math.round(peak * 10) / 10,
@@ -394,7 +397,7 @@ export function isValidTerrainSummary(value: unknown, seed: number): value is Te
   const summary = value as Partial<TerrainSummary>;
   const island = summary.secondaryIsland as Partial<SecondaryIslandSummary> | undefined;
   return summary.seed === seed
-    && summary.metersPerUnit === METERS_PER_UNIT
+    && summary.macroMetersPerUnit === MACRO_METERS_PER_UNIT
     && typeof summary.islandWidthKm === "number" && Number.isFinite(summary.islandWidthKm)
     && typeof summary.seaPercent === "number" && Number.isFinite(summary.seaPercent)
     && typeof summary.buildablePercent === "number" && Number.isFinite(summary.buildablePercent)
@@ -706,11 +709,11 @@ function computeHydrology(seed: number): Hydrology {
     }
   }
   const lakeRadiusUnits = LAKE_RADIUS_CELLS * grid.cellUnits;
-  const lakeKm2 = Math.round(Math.PI * ((lakeRadiusUnits * METERS_PER_UNIT) / 1000) ** 2 * 10) / 10;
+  const lakeKm2 = Math.round(Math.PI * ((lakeRadiusUnits * MACRO_METERS_PER_UNIT) / 1000) ** 2 * 10) / 10;
   return {
     seed,
     river: riverFromSpring,
-    riverLengthKm: Math.round((riverLengthUnits * METERS_PER_UNIT / 1000) * 10) / 10,
+    riverLengthKm: Math.round((riverLengthUnits * MACRO_METERS_PER_UNIT / 1000) * 10) / 10,
     mouthX: mouth.x,
     mouthZ: mouth.z,
     lakeX: lakeCol >= 0 ? Math.round(worldX(lakeCol) * 100) / 100 : 0,
@@ -780,14 +783,14 @@ export function secondaryIslandSummaryForSeed(seed: number): SecondaryIslandSumm
   const total = grid.cols * grid.rows;
   const gapKm = Math.round(
     ((SECONDARY_ISLAND_CENTER_X - SECONDARY_ISLAND_WIDTH_UNITS / 2) - ISLAND_WIDTH_UNITS / 2)
-    * METERS_PER_UNIT / 1000 * 10,
+    * MACRO_METERS_PER_UNIT / 1000 * 10,
   ) / 10;
   const summary: SecondaryIslandSummary = {
     name: SECONDARY_ISLAND_NAME,
     centerX: SECONDARY_ISLAND_CENTER_X,
     centerZ: SECONDARY_ISLAND_CENTER_Z,
-    widthKm: Math.round((SECONDARY_ISLAND_WIDTH_UNITS * METERS_PER_UNIT / 1000) * 10) / 10,
-    depthKm: Math.round((SECONDARY_ISLAND_DEPTH_UNITS * METERS_PER_UNIT / 1000) * 10) / 10,
+    widthKm: Math.round((SECONDARY_ISLAND_WIDTH_UNITS * MACRO_METERS_PER_UNIT / 1000) * 10) / 10,
+    depthKm: Math.round((SECONDARY_ISLAND_DEPTH_UNITS * MACRO_METERS_PER_UNIT / 1000) * 10) / 10,
     peakMeters: Math.round(peak * 10) / 10,
     buildablePercent: Math.round((buildable / total) * 1000) / 10,
     gapKm,
@@ -797,7 +800,7 @@ export function secondaryIslandSummaryForSeed(seed: number): SecondaryIslandSumm
   return summary;
 }
 
-/** Distância em metros entre dois pontos do mapa (escala fixa da Fase 0.5). */
+/** Distância em metros entre dois pontos da cidade (escala única: 1u = 1 m). */
 export function distanceMeters(a: Position, b: Position): number {
   return Math.round(Math.hypot(b.x - a.x, b.z - a.z) * METERS_PER_UNIT);
 }
@@ -836,13 +839,17 @@ export interface ZoomLevel {
 export const MIN_VIEW_SIZE = 4;
 export const MAX_VIEW_SIZE = 260;
 
+/** Níveis de zoom em metros (Fase A): a cidade tem 400×300 m, então o nível
+ *  "cidade" cobre o núcleo inteiro (50–120 m de meia-altura visível) e o
+ *  "arquipélago" mostra a cidade com o entorno. A ilha em km é camada macro
+ *  separada (mapa-múndi), fora destes níveis por enquanto. */
 export const ZOOM_LEVELS: ZoomLevel[] = [
-  { id: "arquipelago", label: "arquipélago", minViewSize: 150, maxViewSize: MAX_VIEW_SIZE, aggregate: true },
-  { id: "ilha", label: "ilha", minViewSize: 70, maxViewSize: 150, aggregate: true },
-  { id: "cidade", label: "cidade", minViewSize: 28, maxViewSize: 70, aggregate: true },
-  { id: "bairro", label: "bairro", minViewSize: 12, maxViewSize: 28, aggregate: false },
-  { id: "rua", label: "rua", minViewSize: 5, maxViewSize: 12, aggregate: false },
-  { id: "predio", label: "prédio", minViewSize: MIN_VIEW_SIZE, maxViewSize: 5, aggregate: false },
+  { id: "arquipelago", label: "arquipélago", minViewSize: 200, maxViewSize: MAX_VIEW_SIZE, aggregate: true },
+  { id: "ilha", label: "ilha", minViewSize: 120, maxViewSize: 200, aggregate: true },
+  { id: "cidade", label: "cidade", minViewSize: 50, maxViewSize: 120, aggregate: true },
+  { id: "bairro", label: "bairro", minViewSize: 20, maxViewSize: 50, aggregate: false },
+  { id: "rua", label: "rua", minViewSize: 8, maxViewSize: 20, aggregate: false },
+  { id: "predio", label: "prédio", minViewSize: MIN_VIEW_SIZE, maxViewSize: 8, aggregate: false },
 ];
 
 export function clampViewSize(viewSize: number): number {

@@ -10,10 +10,20 @@ Este documento complementa `docs/REQUISITOS.md`. Ele não substitui as fases
 atuais; organiza onde cada parte entra para não quebrar o save nem a
 simulação já funcionando.
 
+**Modelo final (Fase A, v0.66.0 — docs/PLANO-FINAL.md §2.4):** escala única
+de **1 unidade = 1 m dentro da cidade**; a ilha em quilômetros vira camada
+macro separada, só para o mapa-múndi. O núcleo inicial é o kit de
+20 pessoas/7 famílias num mapa de ≈ 400 × 300 m com grade de ruas. As seções
+abaixo que descrevem o modelo antigo (ilha procedural como escala da cidade,
+vilas/condomínios/prédios com andares) ficam como referência da camada macro
+e do histórico — o que vale para a cidade é a §3.1 e a §5.1 reescritas.
+
 ## 1. Princípios
 
-1. **Escala real nas proporções:** distância é medida em metros/quilômetros;
-   tempo de deslocamento sai da distância e da velocidade do meio usado.
+1. **Escala única na cidade:** 1 unidade = 1 m (`METERS_PER_UNIT = 1`).
+   Distância é medida em metros; tempo de deslocamento sai da distância e
+   da velocidade do meio usado. A ilha em quilômetros é camada macro
+   separada (`MACRO_METERS_PER_UNIT = 100`), só para o mapa-múndi.
 2. **Terreno manda:** relevo, água, solo e recurso influenciam onde dá para
    construir, quanto custa e quanto tempo leva.
 3. **Cidade emerge:** moradores, empresas e governo decidem onde e o que
@@ -53,9 +63,26 @@ simulação já funcionando.
 ## 3. Escala, distância e tempo de circulação
 
 ### 3.1 Unidade do mundo
-- Definir conversão fixa entre unidade interna e metro.
-- HUD mostra escala/distância conforme o zoom: metros na rua, quilômetros na
-  ilha/mundo.
+- **Escala única (Fase A, v0.66.0): 1 unidade = 1 m dentro da cidade**
+  (`METERS_PER_UNIT = 1` em `shared/terrain.ts`). A conversão antiga
+  (1u = 100 m) foi removida do código da cidade: ela fazia a pessoa
+  desenhada ter 180 m de altura se a escala do terreno valesse.
+- **Camada macro separada:** a grade da ilha/mapa-múndi continua em
+  quilômetros — 36×26 km, célula macro de 100 m (`MACRO_METERS_PER_UNIT`).
+  O zoom afastado (ilha/arquipélago, até 260 m de largura visível) mostra a
+  cidade e o entorno; o mapa-múndi em km é camada futura.
+- **Medidas do núcleo (PLANO-FINAL §2.4):** cidade ≈ 400 × 300 m,
+  quarteirões de 60 × 40 m; rua de 7 m (duas faixas + circulação) com
+  calçada de 2 m de cada lado (corredor de 5,5 m do eixo); casa térrea de
+  ≈ 8 × 10 m com quintal (lote de 14 × 20 m); praça de ≈ 40 × 30 m;
+  pessoa de 1,55–1,90 m, raio de colisão 0,35–0,45 m.
+- **Grade de ruas (Fase A):** 12 ruas nomeadas — 6 norte–sul em
+  x = −168 (Palmeiras), −97 (Ipês), −26 (Matriz), 26 (Comércio), 97
+  (Acácias), 168 (Jacarandás); 6 leste–oeste em z = −123 (Norte), −72
+  (Flores), −21 (Praça Norte), 21 (Praça Sul), 72 (Sul), 123 (Hortênsias).
+  Lote é dado: `Lot { id, street, number, x, z, w, d, use }`.
+- HUD mostra escala/distância conforme o zoom: metros na rua, quilômetros
+  na ilha/mundo.
 - Lote, casa, prédio, estrada, ponte e ilha usam a mesma escala.
 
 ### 3.2 Velocidades de referência
@@ -96,14 +123,23 @@ Regras:
 ## 5. Formação da cidade
 
 ### 5.1 Núcleo inicial e expansão
-- Povoamento começa perto de água, recurso e terreno construível.
+- **Modelo final (Fase A):** o povoamento começa com o kit inicial — 7 casas
+  (uma por família) com frente para a Rua da Praça Norte/Sul, usina, padaria,
+  mercado, escola de 1 sala, posto de saúde, oficina, fazenda, mata e
+  pedreira fora do núcleo, praça central de 40 × 30 m e 6 lotes vazios
+  reservados para o crescimento (terreno baldio visível, não buraco no mapa).
 - Estradas/trilhas surgem ligando casas, trabalho, recurso e centro.
 - Valor da terra sobe perto de centro, emprego, escola, transporte e vista;
   cai longe, em área alagável, poluída ou sem serviço.
 - Expansão pode adensar o centro ou espalhar para fora, conforme preço,
-  transporte, regra urbana e preferência das pessoas.
+  transporte, regra urbana e preferência das pessoas — sempre por demanda,
+  dinheiro, material e motivo (Fase D), nunca por desbloqueio.
 
 ### 5.2 Conjuntos residenciais, vilas e condomínios
+**Descartado no modelo final (PLANO-FINAL §2.2).** O texto abaixo fica como
+histórico do modelo antigo; a cidade final cresce a partir do kit, por
+demanda, na Fase D — sem vilas, condomínios nem prédios com andares
+pré-montados.
 - Construtoras/famílias/governo podem projetar conjunto de casas, vila ou
   condomínio com ruas internas, praça, portaria/muro quando fizer sentido,
   água/esgoto/energia e manutenção coletiva.
@@ -113,6 +149,10 @@ Regras:
   distância, falta de serviço e custo de transporte.
 
 ### 5.3 Casas e prédios com andares
+**Descartado no modelo final (PLANO-FINAL §2.2).** O texto abaixo fica como
+histórico do modelo antigo; a moradia do modelo final é a casa térrea do
+kit (8 × 10 m), e o crescimento por demanda na Fase D define o que vem
+depois — sem prédio com andares pré-montado.
 - Moradia pode ser casa térrea, sobrado, prédio baixo, médio ou alto.
 - Número de andares é decisão do projeto: mais unidades no mesmo lote, porém
   mais material, estrutura, fundação, tempo de obra, elevador a partir de
@@ -163,33 +203,44 @@ Regras:
 
 ## 7. Onde entra nas fases
 
-### Fase 0.5 — Mundo e escala (antes da expansão urbana grande)
-- Ilha/arquipélago procedural com relevo, mar, lago/rio e recursos por terreno.
-- Conversão unidade→metro, distância em km e velocidade por meio de transporte.
-- Câmera com scroll/zoom por níveis e detalhe agregado longe.
-- Migração do save atual sem apagar a cidade existente; mundo antigo vira
-  ilha/região inicial quando possível.
-Aceite: gerar seeds diferentes, ver ilha(s) com relevo/água, afastar até o
-arquipélago, aproximar até a rua e conferir distância/tempo coerentes.
+### Fase A — Fundação técnica do modelo final (v0.66.0, entregue)
+- Escala única 1u = 1 m na cidade; camada macro em km só para o mapa-múndi.
+- Grade de ruas com nomes, calçadas, lotes numerados e praça central.
+- Kit inicial gerado por seed; save v1 sem migração de saves antigos.
+Aceite: `createWorld(seed)` gera 20 pessoas, 7 famílias, 7 casas e 10
+edifícios do kit; mesma seed → mesmo kit; nenhum lote se sobrepõe; toda
+casa tem frente para uma rua; save v1 carrega após reiniciar.
 
-### Fase 3 — Construção e bens (ampliação)
-- Lote com declividade, solo, inundação, valor da terra e custo de preparo.
-- Casa, sobrado, prédio com andares, conjunto residencial, vila e condomínio.
-- Obra consome material/trabalho conforme tamanho, altura e terreno.
-Aceite: demanda gera projeto; prédio alto custa mais e demora mais que casa;
-conjunto planejado e casa espalhada coexistem com consequências diferentes.
+### Fase B — Ruas, calçadas e circulação a pé (1.0.0)
+- Ruas/calçadas como dados (A* sem atalho por dentro de lote), colisão
+  pessoa–pessoa, entrar/sair pela porta, pontos de espera e encontro.
+Aceite: 30 dias de simulação sem pares a menos de 0,7 m fora de fila e sem
+ninguém dentro de footprint de prédio; rota casa→trabalho só por
+rua/calçada.
 
-### Fase 5 — Transporte, clima e emergências (ampliação)
-- Estrada conforme relevo, ponte, porto/balsa/barco e aeroporto.
-- Migração por barco/avião e rotas de mercadoria entre ilhas.
-Aceite: pessoa/mercadoria atravessa de uma ilha a outra com tempo, custo e
-capacidade; ponte só aparece após obra financiada e construída.
+### Fase C — Economia visível e viva (em paralelo à Fase E)
+- Mercado com preço dinâmico, estoque visível, escassez que aparece,
+  comércio entre cidades calibrado.
+Aceite: a cidade produz, vende, sente falta e se recupera sem o dinheiro
+nascer do nada; o barco de comércio parte na economia viva.
 
-### Fase 7 — Conteúdo e balanceamento (ampliação)
-- Segunda cidade, comércio entre cidades, especialização regional e ajuste
-  fino de escala/performance com várias seeds.
-Aceite: duas cidades sobrevivem, trocam recursos e contam histórias
-diferentes sem travar o PC de referência.
+### Fase D — Crescimento: a cidade sai do kit
+- Casas/comércios/serviços novos por demanda; faculdade, hospital básico,
+  prefeitura a partir de ~50 moradores; lotes vazios ocupados na ordem.
+Aceite: a cidade dobra de tamanho por demanda, sem nada pré-montado.
+
+### Fase E — Personagens, roupas e cidade bonita (em paralelo à Fase C)
+- Novo boneco com roupa de verdade, casas/prédios/cidade com identidade,
+  performance no PC de referência (GTX 1650 / 16 GB).
+
+### Fase F — Blindagem, balanceamento e HUD final (1.4.0)
+- Invariantes, varredura longa por seed, HUD final.
+
+### Para depois da 1.4.0 (PLANO-FINAL §13)
+Relevo, rio, lago e segunda ilha (terreno plano por enquanto); segunda
+cidade e comércio entre cidades (o `shared/secondCity.ts` atual fica como
+base, dormente); ponte, aeroporto, porto grande; governo com eleição;
+religião organizada; carros, ônibus e trânsito.
 
 ## 8. Invariantes
 

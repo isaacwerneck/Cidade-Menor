@@ -11,7 +11,6 @@
 // reta. A posição é só visual — a simulação continua decidindo partida,
 // chegada, carga e tarifa em `shared/trade.ts` e `advanceTrade`.
 
-import { pierLayout } from "./cityDetail";
 import { settlementBoatAnchor } from "./secondCity";
 import type { TradeState } from "./trade";
 
@@ -28,6 +27,11 @@ export interface BoatPosition {
   /** Progresso 0–1 ao longo da perna (0 e 1 atracado). */
   progress: number;
 }
+
+/** Âncora do píer principal (ver comentário em boatRouteFor): a nordeste
+ *  do mapa, fora da grade de 400×300 m e a oeste/norte do povoado — a rota
+ *  até o povoado sai em rumo leste-sul sem cruzar a cidade. */
+export const MAIN_PIER_ANCHOR = { x: 220, z: -100, angle: Math.PI / 5 };
 
 /** Dias que o barco leva para voltar vazio ao píer principal. */
 export const BOAT_RETURN_DAYS = 1;
@@ -47,7 +51,10 @@ export interface BoatRoute {
  * areia da Ilha da Gaivota, sem encostar em nenhuma das duas.
  */
 export function boatRoute(): BoatRoute {
-  const from = { x: pierLayout().boat.x, z: pierLayout().boat.z };
+  // Píer principal adiado para depois da 1.4.0 (§13): sem píer na cidade,
+  // o barco atracaria a nordeste do mapa, fora da grade de 400×300 m.
+  // A âncora só importa quando o comércio existir; até lá, o barco não é criado.
+  const from = { x: MAIN_PIER_ANCHOR.x, z: MAIN_PIER_ANCHOR.z };
   const to = settlementBoatAnchor();
   const midX = (from.x + to.x) / 2;
   const midZ = (from.z + to.z) / 2;

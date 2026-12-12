@@ -19,10 +19,10 @@
     "dev:server": "tsx watch server/src/index.ts",
     "dev:types": "tsc --noEmit --watch --preserveWatchOutput",
     "typecheck": "tsc --noEmit",
-    "test": "tsx server/src/simulation/world.test.ts && tsx server/src/simulation/settlementWorks.test.ts && tsx server/src/simulation/specializationTransition.test.ts && tsx server/src/simulation/settlementServices.test.ts && tsx server/src/simulation/settlementFestival.test.ts && tsx server/src/simulation/settlementRoad.test.ts && tsx server/src/simulation/settlementFestivalBonus.test.ts && tsx server/src/simulation/balanceSweep.test.ts && tsx server/src/simulation/factoryReputation.test.ts && tsx server/src/simulation/settlementFounding.test.ts",
+    "test": "tsx server/src/simulation/world.test.ts && tsx server/src/simulation/phaseB.test.ts && tsx server/src/simulation/phaseC.test.ts && tsx server/src/simulation/phaseE.test.ts && tsx server/src/simulation/settlementWorks.test.ts && tsx server/src/simulation/specializationTransition.test.ts && tsx server/src/simulation/settlementServices.test.ts && tsx server/src/simulation/settlementFestival.test.ts && tsx server/src/simulation/settlementRoad.test.ts && tsx server/src/simulation/settlementFestivalBonus.test.ts && tsx server/src/simulation/balanceSweep.test.ts && tsx server/src/simulation/factoryReputation.test.ts && tsx server/src/simulation/settlementFounding.test.ts && tsx server/src/simulation/phaseD.test.ts && tsx server/src/simulation/phaseF.test.ts",
     "start:auto": "node scripts/run-city.mjs",
     "start:check": "node scripts/run-city.mjs --check"
   },
   "type": "module",
-  "version": "0.65.0"
+  "version": "1.4.0"
 }

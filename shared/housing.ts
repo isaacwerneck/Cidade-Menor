@@ -11,7 +11,7 @@
  * a parede e o HUD mostra como leitura do observador.
  */
 
-import { MAX_HOUSEHOLD_SIZE, type ProfessionId } from "./life";
+import { MAX_HOUSEHOLD_SIZE, SCHOOL_ROOM_CAPACITY, type ProfessionId, type SubjectId } from "./life";
 
 /** Tipo de moradia (v0.29.0): casa solta, prédio com andares, casinha de vila
  *  ou unidade de condomínio (v0.30.0, com portaria e taxa mensal própria). */
@@ -661,6 +661,451 @@ export function clampHouseCondition(value: number): number {
   if (!Number.isFinite(value)) return 100;
   return Math.max(HOUSE_CONDITION_FLOOR, Math.min(100, value));
 }
+
+// --- Crescimento por demanda (Fase D, PLANO-FINAL §7) ---
+
+/**
+ * Obra por etapas com material e trabalhador de verdade (Fase D, §7.2):
+ * fundação → paredes → telhado → acabamento. Cada etapa consome material
+ * do estoque real (madeira da mata, pedra da pedreira, pagos ao produtor
+ * pelo preço-base) e dias de pedreiro (R$ 25/dia, como a reforma). Sem
+ * material, sem pedreiro ou sem dinheiro do patrocinador, a obra para no
+ * estágio em que está — com andaime visível e o motivo no HUD. Nada surge
+ * do nada: casa exige lote, dinheiro, material e trabalhador.
+ */
+export type ProjectKind =
+  | "casa" | "sala-escola" | "faculdade" | "hospital"
+  | "prefeitura" | "templo" | "delegacia" | "bombeiros";
+
+export type ProjectStage = "fundacao" | "paredes" | "telhado" | "acabamento" | "pronta";
+
+export const PROJECT_STAGES: ProjectStage[] = [
+  "fundacao", "paredes", "telhado", "acabamento",
+];
+
+export const PROJECT_STAGE_LABELS: Record<ProjectStage, string> = {
+  fundacao: "fundação",
+  paredes: "paredes",
+  telhado: "telhado",
+  acabamento: "acabamento",
+  pronta: "pronta",
+};
+
+/** Uso do solo do lote que o projeto ocupa quando entregue. */
+export type ProjectLotUse = "residencial" | "serviço";
+
+/** Especificação de um tipo de obra: material total e dias por etapa. */
+export interface ProjectSpec {
+  label: string;
+  /** Material total da obra (madeira da mata + pedra da pedreira). */
+  material: { madeira: number; pedra: number };
+  /** Material por etapa (soma = material total). */
+  stageMaterials: Array<{ madeira: number; pedra: number }>;
+  /** Dias de pedreiro por etapa (soma = duração total). */
+  stageDays: number[];
+  /** Uso do lote depois de entregue. */
+  lotUse: ProjectLotUse;
+  /** Nome do prédio de serviço (só para os tipos que viram prédio). */
+  buildingName?: string;
+}
+
+export const PROJECT_SPECS: Record<ProjectKind, ProjectSpec> = {
+  casa: {
+    label: "casa",
+    material: { madeira: 12, pedra: 8 },
+    stageMaterials: [
+      { madeira: 0, pedra: 4 },
+      { madeira: 4, pedra: 4 },
+      { madeira: 6, pedra: 0 },
+      { madeira: 2, pedra: 0 },
+    ],
+    stageDays: [2, 3, 2, 2],
+    lotUse: "residencial",
+  },
+  "sala-escola": {
+    label: "sala da escola",
+    material: { madeira: 7, pedra: 4 },
+    stageMaterials: [
+      { madeira: 0, pedra: 2 },
+      { madeira: 3, pedra: 2 },
+      { madeira: 3, pedra: 0 },
+      { madeira: 1, pedra: 0 },
+    ],
+    stageDays: [1, 2, 1, 1],
+    lotUse: "serviço",
+  },
+  faculdade: {
+    label: "faculdade",
+    material: { madeira: 20, pedra: 20 },
+    stageMaterials: [
+      { madeira: 2, pedra: 8 },
+      { madeira: 6, pedra: 8 },
+      { madeira: 8, pedra: 4 },
+      { madeira: 4, pedra: 0 },
+    ],
+    stageDays: [3, 5, 4, 3],
+    lotUse: "serviço",
+    buildingName: "Faculdade",
+  },
+  hospital: {
+    label: "hospital",
+    material: { madeira: 25, pedra: 25 },
+    stageMaterials: [
+      { madeira: 3, pedra: 10 },
+      { madeira: 8, pedra: 10 },
+      { madeira: 10, pedra: 5 },
+      { madeira: 4, pedra: 0 },
+    ],
+    stageDays: [4, 6, 5, 4],
+    lotUse: "serviço",
+    buildingName: "Hospital",
+  },
+  prefeitura: {
+    label: "prefeitura",
+    material: { madeira: 30, pedra: 30 },
+    stageMaterials: [
+      { madeira: 4, pedra: 12 },
+      { madeira: 10, pedra: 12 },
+      { madeira: 12, pedra: 6 },
+      { madeira: 4, pedra: 0 },
+    ],
+    stageDays: [4, 7, 5, 4],
+    lotUse: "serviço",
+    buildingName: "Prefeitura",
+  },
+  templo: {
+    label: "templo",
+    material: { madeira: 15, pedra: 15 },
+    stageMaterials: [
+      { madeira: 2, pedra: 6 },
+      { madeira: 5, pedra: 6 },
+      { madeira: 6, pedra: 3 },
+      { madeira: 2, pedra: 0 },
+    ],
+    stageDays: [3, 4, 3, 2],
+    lotUse: "serviço",
+    buildingName: "Templo",
+  },
+  delegacia: {
+    label: "delegacia",
+    material: { madeira: 15, pedra: 15 },
+    stageMaterials: [
+      { madeira: 2, pedra: 6 },
+      { madeira: 5, pedra: 6 },
+      { madeira: 6, pedra: 3 },
+      { madeira: 2, pedra: 0 },
+    ],
+    stageDays: [3, 4, 3, 2],
+    lotUse: "serviço",
+    buildingName: "Delegacia",
+  },
+  bombeiros: {
+    label: "quartel de bombeiros",
+    material: { madeira: 18, pedra: 18 },
+    stageMaterials: [
+      { madeira: 2, pedra: 7 },
+      { madeira: 6, pedra: 7 },
+      { madeira: 7, pedra: 4 },
+      { madeira: 3, pedra: 0 },
+    ],
+    stageDays: [3, 5, 3, 3],
+    lotUse: "serviço",
+    buildingName: "Quartel de Bombeiros",
+  },
+};
+
+/** Preço-base do material de obra (R$; mesmo base da economia, Fase C). */
+export const PROJECT_MATERIAL_PRICES = { madeira: 8, pedra: 10 } as const;
+/** Diária do pedreiro na obra (R$; igual à reforma, v0.34.0). */
+export const PROJECT_LABOR_PER_DAY = RENOVATION_LABOR_PER_DAY;
+
+/** Dias totais de pedreiro de um tipo de obra. */
+export function projectDurationFor(kind: ProjectKind): number {
+  return PROJECT_SPECS[kind].stageDays.reduce((sum, days) => sum + days, 0);
+}
+
+/** Custo total de um tipo de obra (R$): material a preço-base + diárias. */
+export function projectCostFor(kind: ProjectKind): number {
+  const spec = PROJECT_SPECS[kind];
+  return spec.material.madeira * PROJECT_MATERIAL_PRICES.madeira
+    + spec.material.pedra * PROJECT_MATERIAL_PRICES.pedra
+    + projectDurationFor(kind) * PROJECT_LABOR_PER_DAY;
+}
+
+/** Uma obra em andamento (ou parada) por demanda. */
+export interface ConstructionProject {
+  id: string;
+  kind: ProjectKind;
+  /** Lote da obra (vazio reservado, quarteirão novo ou o lote da escola). */
+  lotId: string;
+  /** Casa nova que a obra vai entregar (só kind "casa"). */
+  houseId?: string;
+  /** Etapa atual (0–3 trabalhando, 4 = pronta/entregue). */
+  stageIndex: number;
+  /** Dias de pedreiro já trabalhados na etapa atual. */
+  daysWorkedThisStage: number;
+  /** Material já comprado e reservado na obra, por item. */
+  materialPaid: { madeira: number; pedra: number };
+  /** Id da casa (homeId) da família patrocinadora; undefined = sem patrocinador ainda. */
+  sponsorHomeId?: string;
+  /** Pedreiro da obra (adulto com habilidade de alvenaria). */
+  builderId?: string;
+  /** Dia absoluto em que a obra começou. */
+  startedDay: number;
+  /** Motivo da parada, quando a obra está parada (HUD): "falta madeira",
+   *  "falta pedra", "falta pedreiro" ou "sem dinheiro do patrocinador". */
+  stalledReason?: string;
+  /** Demanda que originou a obra. */
+  demandId?: string;
+  /** Quem vai morar na casa (só kind "casa" com casal esperando). */
+  moverIds?: string[];
+}
+
+/** Etapa atual da obra, como rótulo. */
+export function projectStageFor(project: ConstructionProject): ProjectStage {
+  return project.stageIndex >= PROJECT_STAGES.length ? "pronta" : PROJECT_STAGES[project.stageIndex];
+}
+
+/** Progresso da obra 0–100 (por dias de pedreiro trabalhados). */
+export function projectProgressFor(project: ConstructionProject): number {
+  const spec = PROJECT_SPECS[project.kind];
+  const total = projectDurationFor(project.kind);
+  let worked = 0;
+  for (let index = 0; index < project.stageIndex && index < spec.stageDays.length; index += 1) {
+    worked += spec.stageDays[index];
+  }
+  worked += Math.min(project.daysWorkedThisStage, spec.stageDays[Math.min(project.stageIndex, spec.stageDays.length - 1)] ?? 0);
+  return Math.max(0, Math.min(100, Math.floor((worked * 100) / Math.max(1, total))));
+}
+
+/** A obra está parada (tem motivo registrado)? */
+export function isProjectStalled(project: ConstructionProject): boolean {
+  return project.stalledReason !== undefined && project.stageIndex < PROJECT_STAGES.length;
+}
+
+/** Uma demanda de crescimento: a cidade precisa de algo e o HUD mostra. */
+export type DemandKind =
+  | "moradia" | "sala-escola" | "faculdade" | "hospital"
+  | "prefeitura" | "templo" | "delegacia" | "bombeiros" | "professor";
+
+export interface HousingDemand {
+  id: string;
+  kind: DemandKind;
+  /** Chave de dedup: família (homeId), turma ou serviço — uma demanda
+   *  aguardando por chave; sem ela o HUD encheria de repetidas. */
+  key: string;
+  label: string;
+  detail: string;
+  sinceDay: number;
+  status: "aguardando" | "em-obra" | "atendida";
+  projectId?: string;
+  /** Quem vai morar na casa (só moradia com casal esperando). */
+  moverIds?: string[];
+  /** Casa (homeId) da família que precisa (só moradia). */
+  familyHomeId?: string;
+}
+
+/** Prédio de serviço entregue por obra da Fase D (hospital, prefeitura,
+ *  faculdade, templo, delegacia, bombeiros) — o cliente desenha pelo lote. */
+export interface ServiceBuilding {
+  id: string;
+  kind: ProjectKind;
+  lotId: string;
+  name: string;
+  deliveredDay: number;
+}
+
+/** Estado da faculdade (Fase D, §7.5): professor por matéria, formandos e
+ *  quem espera para se formar porque a matéria fechou. */
+export interface CollegeState {
+  /** Prédio entregue (dia absoluto); undefined = ainda sem prédio. */
+  buildingDeliveredDay?: number;
+  /** Professor por matéria (id do morador); matéria sem professor não abre. */
+  teachers: Partial<Record<SubjectId, string>>;
+  /** Formandos: morador → matéria em que se formou. */
+  graduates: Record<string, SubjectId>;
+  /** Quem concluiu os dias mas espera o professor para se formar. */
+  graduationWaits: Record<string, { subject: SubjectId; sinceDay: number }>;
+}
+
+/** Estado do crescimento por demanda (Fase D): demandas, obras, faculdade,
+ *  prédios entregues, ocorrências e o primeiro dia de cada necessidade de
+ *  moradia (para o invariante dos 90 dias). */
+export interface GrowthState {
+  demands: HousingDemand[];
+  projects: ConstructionProject[];
+  college: CollegeState;
+  buildings: ServiceBuilding[];
+  /** Ocorrências que pedem delegacia/bombeiros (morte na cidade, dia + tipo). */
+  occurrences: Array<{ day: number; kind: string }>;
+  /** Primeiro dia em que cada chave de moradia passou a precisar de casa. */
+  housingNeedSince: Record<string, number>;
+  /** Quarteirões novos abertos (bandas de lotes dentro da grade). */
+  blocksOpened: number;
+}
+
+export function createGrowthState(): GrowthState {
+  return {
+    demands: [],
+    projects: [],
+    college: { teachers: {}, graduates: {}, graduationWaits: {} },
+    buildings: [],
+    occurrences: [],
+    housingNeedSince: {},
+    blocksOpened: 0,
+  };
+}
+
+/** Normalização do estado de crescimento guardado (Fase D): saves v1 da
+ *  Fase A/B/C não têm `growth` — ganham o estado inicial sem rejeitar o
+ *  save; registro inválido é descartado, sem apagar a cidade. */
+export function normalizeGrowthState(raw: unknown): GrowthState {
+  const base = createGrowthState();
+  if (!raw || typeof raw !== "object") return base;
+  const state = raw as Partial<GrowthState>;
+  const demands = Array.isArray(state.demands)
+    ? state.demands.filter((entry): entry is HousingDemand =>
+      !!entry && typeof entry.id === "string" && typeof entry.kind === "string"
+      && typeof entry.key === "string" && typeof entry.sinceDay === "number"
+      && typeof entry.label === "string" && typeof entry.detail === "string")
+    : [];
+  const projects = Array.isArray(state.projects)
+    ? state.projects.filter((entry): entry is ConstructionProject =>
+      !!entry && typeof entry.id === "string" && typeof entry.kind === "string"
+      && typeof entry.lotId === "string" && typeof entry.stageIndex === "number"
+      && typeof entry.startedDay === "number")
+    : [];
+  const buildings = Array.isArray(state.buildings)
+    ? state.buildings.filter((entry): entry is ServiceBuilding =>
+      !!entry && typeof entry.id === "string" && typeof entry.lotId === "string"
+      && typeof entry.name === "string" && typeof entry.deliveredDay === "number")
+    : [];
+  const occurrences = Array.isArray(state.occurrences)
+    ? state.occurrences.filter((entry): entry is { day: number; kind: string } =>
+      !!entry && typeof entry.day === "number" && typeof entry.kind === "string")
+    : [];
+  const college: Partial<CollegeState> = state.college && typeof state.college === "object" ? state.college : {};
+  return {
+    demands,
+    projects,
+    college: {
+      buildingDeliveredDay: typeof college.buildingDeliveredDay === "number"
+        ? college.buildingDeliveredDay : undefined,
+      teachers: (college.teachers ?? {}) as Partial<Record<SubjectId, string>>,
+      graduates: (college.graduates ?? {}) as Record<string, SubjectId>,
+      graduationWaits: (college.graduationWaits ?? {}) as Record<string, { subject: SubjectId; sinceDay: number }>,
+    },
+    buildings,
+    occurrences,
+    housingNeedSince: (state.housingNeedSince ?? {}) as Record<string, number>,
+    blocksOpened: typeof state.blocksOpened === "number" && state.blocksOpened >= 0
+      ? Math.floor(state.blocksOpened) : 0,
+  };
+}
+
+/** Pedreiro da obra (Fase D): adulto vivo com habilidade de alvenaria —
+ *  primeiro o pedreiro formal, depois quem está desempregado (não tira
+ *  ninguém da fábrica), senão o de menor salário; desempate por id.
+ *  Sem adulto com alvenaria, null — e a obra para com "falta pedreiro". */
+export interface ProjectBuilderCandidate {
+  id: string;
+  alive: boolean;
+  ageYears: number;
+  jobFactoryId: string;
+  wagePerHour: number;
+  profession?: string;
+  skills: readonly string[];
+}
+
+export function pickProjectBuilder(
+  candidates: readonly ProjectBuilderCandidate[],
+): string | null {
+  const builders = candidates.filter(
+    (candidate) => candidate.alive && candidate.ageYears >= 18 && candidate.skills.includes("alvenaria"),
+  );
+  if (builders.length === 0) return null;
+  const sorted = [...builders].sort((a, b) => {
+    const aFormal = a.profession === "pedreiro" ? 0 : 1;
+    const bFormal = b.profession === "pedreiro" ? 0 : 1;
+    if (aFormal !== bFormal) return aFormal - bFormal;
+    const aUnemployed = a.jobFactoryId === "" ? 0 : 1;
+    const bUnemployed = b.jobFactoryId === "" ? 0 : 1;
+    if (aUnemployed !== bUnemployed) return aUnemployed - bUnemployed;
+    if (a.wagePerHour !== b.wagePerHour) return a.wagePerHour - b.wagePerHour;
+    return a.id.localeCompare(b.id);
+  });
+  return sorted[0].id;
+}
+
+/** Resumo do crescimento para o HUD (Fase D, §7.1/§7.5): demandas,
+ *  obras com estágio e motivo da parada, escola e faculdade. Puro — o
+ *  cliente usa o mesmo resumo que os testes. */
+export interface GrowthSummary {
+  waitingFamilies: number;
+  demandsWaiting: Array<{ kind: DemandKind; label: string; detail: string; sinceDay: number }>;
+  projects: Array<{
+    id: string; kind: ProjectKind; label: string; lotId: string;
+    stage: ProjectStage; progress: number; stalledReason?: string;
+  }>;
+  schoolRooms: number;
+  schoolStudents: number;
+  schoolCapacity: number;
+  schoolWaitingStudents: number;
+  schoolTeachers: number;
+  collegeBuilding: boolean;
+  collegeOpen: SubjectId[];
+  collegeWaiting: SubjectId[];
+  collegeStudents: number;
+  collegeGraduates: number;
+}
+
+export function growthSummaryFor(input: {
+  demands: readonly HousingDemand[];
+  projects: readonly ConstructionProject[];
+  schoolRooms: number;
+  schoolStudents: number;
+  schoolTeachers: number;
+  college: CollegeState;
+  collegeStudents: number;
+  openSubjects: readonly SubjectId[];
+}): GrowthSummary {
+  const schoolCapacity = input.schoolRooms * SCHOOL_ROOM_CAPACITY;
+  const teacherCapacity = input.schoolTeachers * SCHOOL_ROOM_CAPACITY;
+  const effectiveCapacity = Math.min(schoolCapacity, teacherCapacity);
+  return {
+    waitingFamilies: input.demands.filter(
+      (demand) => demand.kind === "moradia" && demand.status !== "atendida",
+    ).length,
+    demandsWaiting: input.demands
+      .filter((demand) => demand.status !== "atendida")
+      .map((demand) => ({
+        kind: demand.kind, label: demand.label, detail: demand.detail, sinceDay: demand.sinceDay,
+      })),
+    projects: input.projects
+      .filter((project) => project.stageIndex < PROJECT_STAGES.length)
+      .map((project) => ({
+        id: project.id,
+        kind: project.kind,
+        label: PROJECT_SPECS[project.kind].label,
+        lotId: project.lotId,
+        stage: projectStageFor(project),
+        progress: projectProgressFor(project),
+        stalledReason: project.stalledReason,
+      })),
+    schoolRooms: input.schoolRooms,
+    schoolStudents: input.schoolStudents,
+    schoolCapacity,
+    schoolWaitingStudents: Math.max(0, input.schoolStudents - effectiveCapacity),
+    schoolTeachers: input.schoolTeachers,
+    collegeBuilding: input.college.buildingDeliveredDay !== undefined,
+    collegeOpen: [...input.openSubjects],
+    collegeWaiting: (["matematica", "lingua", "ciencias", "historia", "tecnica"] as SubjectId[])
+      .filter((subject) => !input.openSubjects.includes(subject)),
+    collegeStudents: input.collegeStudents,
+    collegeGraduates: Object.keys(input.college.graduates).length,
+  };
+}
+
 
 /** Condição de uma casa recém-criada/migrada: 55–95, determinística por id. */
 export function initialHouseConditionForId(id: string): number {

@@ -6,7 +6,10 @@
 
 import { busStopPositions, playgroundRect, sportsCourtRect } from "./cityDetail";
 import { RENOVATION_THRESHOLD, type HouseRecord } from "./housing";
-import { allHouseLots, cityLayout, condominiumUnits, houseLotById, villageUnits } from "./layout";
+import {
+  allHouseLots, cityLayout, emptyLots, houseLotById, streets,
+  STREET_HALF_CORRIDOR_M, STREET_WIDTH_M,
+} from "./layout";
 
 export type LandUseKind = "residencial" | "industrial" | "institucional" | "lazer" | "transporte";
 
@@ -39,49 +42,33 @@ export interface LandUseZone {
   depth: number;
 }
 
-/** Uma zona por área da cidade, derivada do layout: fábrica vira zona
- *  industrial ao redor do prédio; a fileira de casas e cada conjunto viram
- *  zona residencial; escola+faculdade dividem a zona institucional; praça,
- *  parquinho e quadra são lazer; as duas ruas são transporte. */
+/** Uma zona por área da cidade, derivada do layout: cada lote de trabalho
+ *  vira zona industrial (usina, padaria, mercado, oficina, fazenda, mata,
+ *  pedreira) ou institucional (escola, posto de saúde); cada casa vira zona
+ *  residencial no próprio lote; praça, parquinho e quadra são lazer; cada
+ *  rua da grade é transporte. */
 export function landUseZones(): LandUseZone[] {
   const zones: LandUseZone[] = [];
   for (const factory of cityLayout.factories) {
+    const institutional = factory.id === "escola" || factory.id === "posto";
     zones.push({
-      id: `uso-${factory.id}`, kind: "industrial", label: factory.name,
-      x: factory.x, z: factory.z, width: 7, depth: 6,
+      id: `uso-${factory.id}`, kind: institutional ? "institucional" : "industrial", label: factory.name,
+      x: factory.x, z: factory.z, width: 12, depth: 10,
     });
   }
-  // Fileira de casas e lotes futuros (z 9,5–18,5 cobre as casas em z=12 e os
-  // lotes em z=16,5 sem encostar na praça nem na quadra).
-  zones.push({
-    id: "uso-casas", kind: "residencial", label: "Casas",
-    x: 0, z: 14, width: 43, depth: 9,
-  });
-  for (const building of cityLayout.apartmentBuildings) {
+  for (const house of cityLayout.houses) {
     zones.push({
-      id: `uso-${building.id}`, kind: "residencial", label: building.name,
-      x: building.x, z: building.z, width: 6, depth: 6,
-    });
-  }
-  for (const village of cityLayout.villages) {
-    zones.push({
-      id: `uso-${village.id}`, kind: "residencial", label: village.name,
-      x: village.x, z: village.z, width: 9, depth: 8,
-    });
-  }
-  for (const condominium of cityLayout.condominiums) {
-    zones.push({
-      id: `uso-${condominium.id}`, kind: "residencial", label: condominium.name,
-      x: condominium.x, z: condominium.z, width: 10, depth: 8,
+      id: `uso-${house.id}`, kind: "residencial", label: `Casa ${house.id.replace("casa-", "")}`,
+      x: house.x, z: house.z, width: 14, depth: 20,
     });
   }
   zones.push({
-    id: "uso-escola", kind: "institucional", label: "Escola e Faculdade",
-    x: 6.5, z: -14.5, width: 21, depth: 5.5,
+    id: "uso-escola", kind: "institucional", label: "Escola",
+    x: cityLayout.school.x, z: cityLayout.school.z, width: 18, depth: 20,
   });
   zones.push({
     id: "uso-praca", kind: "lazer", label: "Praça",
-    x: cityLayout.plaza.x, z: cityLayout.plaza.z, width: 7, depth: 6,
+    x: cityLayout.plaza.x, z: cityLayout.plaza.z, width: cityLayout.plaza.w, depth: cityLayout.plaza.d,
   });
   const playground = playgroundRect();
   zones.push({
@@ -93,14 +80,15 @@ export function landUseZones(): LandUseZone[] {
     id: "uso-quadra", kind: "lazer", label: "Quadra",
     x: court.x, z: court.z, width: court.width, depth: court.depth,
   });
-  zones.push({
-    id: "uso-rua-h", kind: "transporte", label: "Rua principal",
-    x: 0, z: 0, width: cityLayout.width, depth: 2,
-  });
-  zones.push({
-    id: "uso-rua-v", kind: "transporte", label: "Rua transversal",
-    x: 0, z: 0, width: 2, depth: cityLayout.depth,
-  });
+  for (const street of streets) {
+    zones.push({
+      id: `uso-${street.id}`, kind: "transporte", label: street.name,
+      x: street.axis === "x" ? 0 : street.at,
+      z: street.axis === "x" ? street.at : 0,
+      width: street.axis === "x" ? cityLayout.width : STREET_WIDTH_M,
+      depth: street.axis === "x" ? STREET_WIDTH_M : cityLayout.depth,
+    });
+  }
   return zones;
 }
 
@@ -139,10 +127,11 @@ export interface LandPriceTile {
   band: LandPriceBand;
 }
 
-/** Um azulejo de preço por lote construível da cidade — casa, prédio,
- *  casinha de vila e unidade de condomínio — com o multiplicador de obra do
- *  terreno naquele ponto. O chamador passa como ler o multiplicador (o
- *  cliente usa a grade de terreno em cache por seed). */
+/** Um azulejo de preço por lote construível da cidade — as 7 casas do kit
+ *  e os lotes vazios reservados — com o multiplicador de obra do terreno
+ *  naquele ponto. O chamador passa como ler o multiplicador (o cliente usa
+ *  a grade de terreno em cache por seed; o terreno é amostrado em unidades
+ *  macro — ver createCity.ts). */
 export function landPriceTiles(
   multiplierAt: (x: number, z: number) => number,
 ): LandPriceTile[] {
@@ -151,28 +140,24 @@ export function landPriceTiles(
     const multiplier = multiplierAt(x, z);
     tiles.push({ id, x, z, width, depth, multiplier, band: landPriceBandFor(multiplier) });
   };
-  for (const lot of allHouseLots()) add(lot.id, lot.x, lot.z, 2.6, 2.4);
-  for (const building of cityLayout.apartmentBuildings) add(building.id, building.x, building.z, 4, 4);
-  for (const unit of villageUnits()) add(unit.id, unit.x, unit.z, 2.4, 2.2);
-  for (const unit of condominiumUnits()) add(unit.id, unit.x, unit.z, 2.4, 2.2);
+  for (const lot of allHouseLots()) add(lot.id, lot.x, lot.z, lot.w, lot.d);
+  for (const lot of emptyLots()) add(lot.id, lot.x, lot.z, lot.w, lot.d);
   return tiles;
 }
 
 /** Lugares que o observador pode focar (RF-32, v0.41.0): a câmera vai ao
- *  centro do lugar com a vista fechada no tamanho do prédio — fábrica e
- *  prédio pedem vista 7, casa vista 5 (o menor prédio), praça vista 9. */
+ *  centro do lugar com a vista fechada no tamanho do prédio — em metros:
+ *  casa 12 m, fábrica 15 m, praça 25 m (40×30 m). */
 export type FocusPlaceKind =
-  | "fabrica" | "casa" | "escola" | "faculdade" | "praca" | "predio" | "vila" | "condominio";
+  | "fabrica" | "casa" | "escola" | "posto" | "praca" | "recurso";
 
 export const FOCUS_VIEW_SIZE: Record<FocusPlaceKind, number> = {
-  fabrica: 7,
-  casa: 5,
-  escola: 8,
-  faculdade: 8,
-  praca: 9,
-  predio: 7,
-  vila: 8,
-  condominio: 8,
+  fabrica: 15,
+  casa: 12,
+  escola: 15,
+  posto: 12,
+  praca: 25,
+  recurso: 20,
 };
 
 export interface FocusPlace {
@@ -192,41 +177,43 @@ export function focusTargetForPlace(place: { kind: FocusPlaceKind; x: number; z:
   return { x: place.x, z: place.z, viewSize: FOCUS_VIEW_SIZE[place.kind] ?? 8 };
 }
 
-/** A lista de lugares focáveis do HUD, na mesma ordem do layout: fábricas,
- *  escola, faculdade, praça, prédio, vilas e condomínios. */
+/** A lista de lugares focáveis do HUD, na mesma ordem do layout: locais
+ *  de trabalho do kit (escola e posto com tipo próprio, sítios de recurso
+ *  como "recurso") e a praça. */
 export function focusPlaces(): FocusPlace[] {
   const places: FocusPlace[] = [];
   for (const factory of cityLayout.factories) {
-    places.push({ kind: "fabrica", label: factory.name, x: factory.x, z: factory.z });
+    const kind: FocusPlaceKind = factory.id === "escola"
+      ? "escola"
+      : factory.id === "posto"
+        ? "posto"
+        : ["fazenda", "mata", "pedreira"].includes(factory.id)
+          ? "recurso"
+          : "fabrica";
+    places.push({ kind, label: factory.name, x: factory.x, z: factory.z });
   }
-  places.push({ kind: "escola", label: cityLayout.school.name, x: cityLayout.school.x, z: cityLayout.school.z });
-  places.push({ kind: "faculdade", label: cityLayout.college.name, x: cityLayout.college.x, z: cityLayout.college.z });
   places.push({ kind: "praca", label: "Praça", x: cityLayout.plaza.x, z: cityLayout.plaza.z });
-  for (const building of cityLayout.apartmentBuildings) {
-    places.push({ kind: "predio", label: building.name, x: building.x, z: building.z });
-  }
-  for (const village of cityLayout.villages) {
-    places.push({ kind: "vila", label: village.name, x: village.x, z: village.z });
-  }
-  for (const condominium of cityLayout.condominiums) {
-    places.push({ kind: "condominio", label: condominium.name, x: condominium.x, z: condominium.z });
-  }
   return places;
 }
 
-/** Posições da camada de transporte (RF-32, v0.41.0): as duas ruas em faixa
- *  e os pontos de ônibus — o cliente desenha a faixa sobre a rua e um disco
- *  em cada ponto, sem tocar em prédio. */
+/** Posições da camada de transporte (RF-32, v0.41.0): as ruas da grade em
+ *  faixa e os pontos de ônibus — o cliente desenha a faixa sobre cada rua
+ *  e um disco em cada ponto, sem tocar em prédio. */
 export interface TransportLayer {
-  horizontalRoad: { x: number; z: number; width: number; depth: number };
-  verticalRoad: { x: number; z: number; width: number; depth: number };
+  roads: { id: string; label: string; x: number; z: number; width: number; depth: number }[];
   busStops: { x: number; z: number }[];
 }
 
 export function transportLayer(): TransportLayer {
   return {
-    horizontalRoad: { x: 0, z: 0, width: cityLayout.width, depth: 2 },
-    verticalRoad: { x: 0, z: 0, width: 2, depth: cityLayout.depth },
+    roads: streets.map((street) => ({
+      id: street.id,
+      label: street.name,
+      x: street.axis === "x" ? 0 : street.at,
+      z: street.axis === "x" ? street.at : 0,
+      width: street.axis === "x" ? cityLayout.width : STREET_HALF_CORRIDOR_M * 2,
+      depth: street.axis === "x" ? STREET_HALF_CORRIDOR_M * 2 : cityLayout.depth,
+    })),
     busStops: busStopPositions().map((stop) => ({ x: stop.x, z: stop.z })),
   };
 }
@@ -236,6 +223,83 @@ export function transportLayer(): TransportLayer {
  *  construção ou reforma em andamento; alerta é casa pedindo reforma ou
  *  dinheiro em atraso. Uma casa mostra no máximo um marcador de obra e um
  *  de alerta (o pior, pela severidade), para o mapa não virar confete. */
+
+/** Camadas da Fase F (plano §9.3): escassez e demanda de moradia.
+ *  Escassez marca a fábrica parada (onde falta o material, desde quando);
+ *  demanda de moradia marca a casa da família que espera (onde falta a
+ *  casa nova). As duas derivam do estado do mundo, sem campo novo no save. */
+
+export type ShortageMarkerKind = "escassez";
+export type HousingDemandMarkerKind = "demanda-moradia";
+
+export const SHORTAGE_MARKER_COLOR = 0xef5350;
+export const HOUSING_DEMAND_MARKER_COLOR = 0xab47bc;
+
+export interface ShortageMarker {
+  factoryId: string;
+  item: string;
+  label: string;
+  sinceDay: number;
+  cause: string;
+  x: number;
+  z: number;
+}
+
+export interface HousingDemandMarker {
+  key: string;
+  label: string;
+  detail: string;
+  sinceDay: number;
+  x: number;
+  z: number;
+}
+
+/** Marcadores de escassez: um por escassez ativa, na posição da fábrica
+ *  parada. Fábrica sem lote no layout não ganha marcador — nunca quebra o
+ *  mapa por registro órfão. */
+export function shortageMarkersFor(
+  shortages: ReadonlyArray<{ item: string; factoryId: string; factoryName: string; sinceDay: number; cause: string }>,
+): ShortageMarker[] {
+  const markers: ShortageMarker[] = [];
+  for (const shortage of shortages) {
+    const factory = cityLayout.factories.find((entry) => entry.id === shortage.factoryId);
+    if (!factory) continue;
+    markers.push({
+      factoryId: shortage.factoryId,
+      item: shortage.item,
+      label: `${shortage.factoryName} — falta ${shortage.item}`,
+      sinceDay: shortage.sinceDay,
+      cause: shortage.cause,
+      x: factory.x,
+      z: factory.z,
+    });
+  }
+  return markers;
+}
+
+/** Marcadores de demanda de moradia: um por demanda aguardando ou em obra,
+ *  na casa da família que espera. Demanda sem casa no layout não ganha
+ *  marcador. */
+export function housingDemandMarkersFor(
+  demands: ReadonlyArray<{ kind: string; key: string; label: string; detail: string; sinceDay: number; status: string; familyHomeId?: string }>,
+): HousingDemandMarker[] {
+  const markers: HousingDemandMarker[] = [];
+  for (const demand of demands) {
+    if (demand.kind !== "moradia" || demand.status === "atendida") continue;
+    if (!demand.familyHomeId) continue;
+    const lot = houseLotById(demand.familyHomeId);
+    if (!lot) continue;
+    markers.push({
+      key: demand.key,
+      label: demand.label,
+      detail: demand.detail,
+      sinceDay: demand.sinceDay,
+      x: lot.x,
+      z: lot.z,
+    });
+  }
+  return markers;
+}
 
 export type WorkKind = "construcao" | "reforma";
 export type AlertKind = "precisa-reforma" | "aluguel-atrasado" | "condominio-atrasado" | "financiamento-atrasado";
