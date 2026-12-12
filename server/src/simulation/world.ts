@@ -68,7 +68,12 @@ import {
 } from "../../../shared/reputation";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
-const savePath = resolve(currentDir, "../../../data/world.json");
+// Fase G (v1.5.0): `CIDADE_SAVE_PATH` permite subir o servidor real para
+// medição/teste sem tocar no save do Isaac (data/world.json). Sem a
+// variável, o caminho é exatamente o de sempre.
+const savePath = process.env.CIDADE_SAVE_PATH
+  ? resolve(process.env.CIDADE_SAVE_PATH)
+  : resolve(currentDir, "../../../data/world.json");
 
 const clampHealth = (value: unknown, ageYears: number) =>
   typeof value === "number" && Number.isFinite(value)
@@ -470,7 +475,9 @@ export function migrateWorld(raw: unknown): WorldState | null {
     month: date.month,
     tick: typeof parsed.tick === "number" ? parsed.tick : 0,
     minuteOfDay: typeof parsed.minuteOfDay === "number" ? parsed.minuteOfDay : 7 * 60,
-    paused: false,
+    // Pausado continua pausado após reiniciar o servidor (revisão
+    // pós-Fase L): a migração não despausa o mundo do observador.
+    paused: parsed.paused === true,
     speed: ([1, 2, 4, 6].includes(parsed.speed ?? 1) ? parsed.speed : 1) as WorldState["speed"],
     events: Array.isArray(parsed.events) ? parsed.events : [],
     startedAt: parsed.startedAt ?? new Date().toISOString(),

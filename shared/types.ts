@@ -291,6 +291,21 @@ export interface WorldEvent {
   message: string;
 }
 
+/** Telemetria de tick do servidor (Fase G do PLANO-HUD, v1.5.0): campo
+ *  OPCIONAL e só de transporte — o servidor anexa em `/api/world` a partir
+ *  das medições em memória; nunca entra no save (saveWorld grava o mundo
+ *  sem este campo) e clientes antigos simplesmente o ignoram. */
+export interface TickTelemetry {
+  /** Tempo do último tick executado, em ms. */
+  lastMs: number;
+  /** Média dos últimos ticks medidos (janela do servidor), em ms. */
+  avgMs: number;
+  /** p95 da mesma janela, em ms. */
+  p95Ms: number;
+  /** Quantos ticks compõem a janela atual. */
+  samples: number;
+}
+
 export interface WorldState {
   /** Versão do save do modelo final: 1. Saves v3–v44 do protótipo de
    *  teste não migram (são arquivados e o mundo recomeça — ver loadWorld). */
@@ -339,6 +354,18 @@ export interface WorldState {
    *  prédios entregues e ocorrências. Saves v1 da Fase A/B/C ganham o estado
    *  inicial na migração. */
   growth: GrowthState;
+  /** Telemetria de tick (Fase G, v1.5.0) — só na resposta de `/api/world`,
+   *  nunca no save. Ausente em save/mundo gerado localmente. */
+  telemetry?: TickTelemetry;
+  /** "Avançar 1 dia" em curso (Fase H, v1.6.0) — só na resposta de
+   *  `/api/world`, nunca no save: o servidor roda em 6× até a meia-noite
+   *  seguinte e pausa exatamente nela. */
+  advancingDay?: boolean;
+  /** Lotes atuais da grade (Fase J, v1.8.0) — só na resposta de
+   *  `/api/world`, nunca no save, e só quando a grade saiu do kit
+   *  (obra renomeou lote vazio / quarteirão novo): sem isso o cliente
+   *  não sabe onde a obra/prédio novo fica para desenhar e clicar. */
+  layoutLots?: Lot[];
 }
 
 export const itemNames: Record<ItemId, string> = {

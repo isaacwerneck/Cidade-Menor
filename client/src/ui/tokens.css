@@ -1,0 +1,48 @@
+/* Tokens visuais do HUD (Fase G do PLANO-HUD, §6.3, v1.5.0).
+   Tema NEUTRO CINZA — decisão do Isaac em 2026-12-11: nem escuro nem
+   claro, combinando com o gráfico do jogo sem competir com a cidade.
+   Todas as cores/espaçamentos do HUD saem daqui; fases H–L reusam. */
+:root {
+  /* Superfícies: cinza médio translúcido sobre a cidade. */
+  --hud-surface: rgb(74 78 84 / 88%);
+  --hud-surface-strong: rgb(62 66 72 / 94%);
+  --hud-surface-soft: rgb(255 255 255 / 10%);
+  --hud-surface-hover: rgb(255 255 255 / 20%);
+  --hud-surface-active: rgb(255 255 255 / 32%);
+
+  /* Texto sobre o cinza. */
+  --hud-text: #f4f5f6;
+  --hud-text-muted: rgb(244 245 246 / 72%);
+  --hud-text-faint: rgb(244 245 246 / 52%);
+
+  /* Bordas e foco. */
+  --hud-border: rgb(255 255 255 / 20%);
+  --hud-border-strong: rgb(255 255 255 / 38%);
+  --hud-focus: #ffffff;
+
+  /* Cor com função (alerta nunca é só cor — §6.3). */
+  --hud-ok: #b9d9a8;
+  --hud-warn: #f2d492;
+  --hud-alert: #f0a8a0;
+
+  /* Forma e movimento. */
+  --hud-radius: 14px;
+  --hud-radius-small: 9px;
+  --hud-shadow: 0 10px 30px rgb(0 0 0 / 24%);
+  --hud-blur: blur(10px);
+  --hud-motion: 180ms ease;
+
+  /* Espaçamento e tipo. */
+  --hud-gap: 6px;
+  --hud-pad: 10px 12px;
+  --hud-font: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --hud-font-clock: 30px;
+  --hud-font-title: 14px;
+  --hud-font-body: 12.5px;
+  --hud-font-small: 11px;
+  --hud-font-label: 10px;
+
+  /* Zonas da moldura (§3.1). */
+  --hud-edge: 14px;
+  --hud-zone-width: min(340px, calc(100vw - 28px));
+}

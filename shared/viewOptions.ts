@@ -34,8 +34,8 @@ export const THEME_LABELS: Record<ViewTheme, string> = {
 const THEME_PALETTES: Record<ResolvedTheme, ThemePalette> = {
   // O "dia" repete os valores atuais da cena (fundo 0x9fd8ef, sol 3,
   // hemisfério 2,4): trocar o tema para dia não muda nada do que já existe.
-  dia: { sky: 0x9fd8ef, sunColor: 0xffffff, sunIntensity: 3, hemiSky: 0xffffff, hemiGround: 0x5d8a4a, hemiIntensity: 2.4 },
-  dourado: { sky: 0xf2b06e, sunColor: 0xffb45e, sunIntensity: 2.4, hemiSky: 0xffe0b3, hemiGround: 0x8a6a4a, hemiIntensity: 1.9 },
+  dia: { sky: 0x9fd8ef, sunColor: 0xffffff, sunIntensity: 3.2, hemiSky: 0xffffff, hemiGround: 0x5d8a4a, hemiIntensity: 1.85 },
+  dourado: { sky: 0xf2b06e, sunColor: 0xffb45e, sunIntensity: 2.7, hemiSky: 0xffe0b3, hemiGround: 0x8a6a4a, hemiIntensity: 1.5 },
   noite: { sky: 0x101c33, sunColor: 0xaec6ff, sunIntensity: 0.8, hemiSky: 0x2a3a5f, hemiGround: 0x1a2416, hemiIntensity: 0.7 },
 };
 
@@ -152,8 +152,21 @@ export function resolveThemePalette(theme: ViewTheme, hour: number): ThemePalett
   return themePaletteFor("dia");
 }
 
+/** Tamanho da interface do HUD (Fase H, v1.6.0): escala de fonte/painéis. */
+export type UiScale = "compacto" | "normal" | "grande";
+
+export const UI_SCALE_LABELS: Record<UiScale, string> = {
+  compacto: "Compacto",
+  normal: "Normal",
+  grande: "Grande",
+};
+
 export interface ViewOptions {
   quality: GraphicsQuality;
+  /** Tamanho da interface (Fase H): compacto/normal/grande. */
+  uiScale: UiScale;
+  /** Reduzir movimento (Fase H): desliga transições do HUD. */
+  reduceMotion: boolean;
   /** Tema de luz da cena (RF-32, v0.48.0). */
   theme: ViewTheme;
   /** Camada de nomes/placas (sprites de lugar). */
@@ -182,6 +195,8 @@ export interface ViewOptions {
 
 export const DEFAULT_VIEW_OPTIONS: ViewOptions = {
   quality: "medio",
+  uiScale: "normal",
+  reduceMotion: false,
   theme: "dia",
   showNames: true,
   showResources: true,
@@ -227,14 +242,15 @@ export function vegetationDensityForQuality(quality: GraphicsQuality): number {
 
 /** Distância de detalhe por qualidade (RF-32, v0.41.0): o tamanho máximo da
  *  vista (viewSize, em unidades do mapa) em que o detalhe decorativo ainda
- *  aparece — afastou além disso, o detalhe some e a leitura fica no conjunto
- *  da cidade. Baixo some cedo (vista 10, nível bairro), médio segura até 16
- *  e alto até 26 (quase a cidade inteira). No PC de referência, é o ganho
- *  maior junto com as sombras: longe, não há por que desenhar poste e flor. */
+ *  aparece — afastou além disso, o detalhe some (com fade cruzado, Fase I)
+ *  e a leitura fica no conjunto da cidade. Alinhado aos níveis de leitura
+ *  da §5: baixo some no fim de "pessoa" (10), médio segura a "rua" (20) e
+ *  alto entra no "bairro" perto (32). Longe, não há por que desenhar
+ *  poste e flor. */
 export function detailDistanceForQuality(quality: GraphicsQuality): number {
   if (quality === "baixo") return 10;
-  if (quality === "medio") return 16;
-  return 26;
+  if (quality === "medio") return 20;
+  return 32;
 }
 
 /** O detalhe aparece quando a camada está ligada e a vista está perto o
@@ -261,8 +277,14 @@ export function normalizeViewOptions(input: unknown): ViewOptions {
     record.theme === "dia" || record.theme === "dourado" || record.theme === "noite" || record.theme === "automatico"
       ? record.theme
       : DEFAULT_VIEW_OPTIONS.theme;
+  const uiScale: UiScale =
+    record.uiScale === "compacto" || record.uiScale === "normal" || record.uiScale === "grande"
+      ? record.uiScale
+      : DEFAULT_VIEW_OPTIONS.uiScale;
   return {
     quality,
+    uiScale,
+    reduceMotion: asBoolean(record.reduceMotion, DEFAULT_VIEW_OPTIONS.reduceMotion),
     theme,
     showNames: asBoolean(record.showNames, DEFAULT_VIEW_OPTIONS.showNames),
     showResources: asBoolean(record.showResources, DEFAULT_VIEW_OPTIONS.showResources),

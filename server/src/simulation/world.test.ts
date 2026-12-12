@@ -771,28 +771,32 @@ const legacyV11 = createWorld(4242);
 (legacyV11 as { version: number }).version = 11;
 assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV11))), null, "save v11 não migra");
 
-// Zoom por níveis tipo mapa (v0.16.0, Fase A): faixas contíguas sem buraco,
-// agregado longe (cidade ou mais), detalhe perto, limites e largura da tela
-// coerentes com a escala única 1u = 1 m (prédio 4–8, rua 8–20, bairro 20–50,
-// cidade 50–120, ilha 120–200, arquipélago 200–260).
+// Zoom contínuo com níveis de leitura (Fase I do PLANO-HUD §5, v1.7.0):
+// faixas contíguas sem buraco — pessoa 3,5–10, rua 10–25, bairro 25–60,
+// cidade 60+ (máximo dinâmico no cliente: cidade crescida + margem).
+// Longe as pessoas são pontos agregados; perto, corpos.
 {
-  assert.equal(ZOOM_LEVELS[0].id, "arquipelago");
-  assert.equal(ZOOM_LEVELS[ZOOM_LEVELS.length - 1].id, "predio");
+  assert.equal(ZOOM_LEVELS[0].id, "cidade");
+  assert.equal(ZOOM_LEVELS[ZOOM_LEVELS.length - 1].id, "pessoa");
   for (let i = 1; i < ZOOM_LEVELS.length; i += 1) {
     assert.equal(ZOOM_LEVELS[i].maxViewSize, ZOOM_LEVELS[i - 1].minViewSize, `níveis contíguos em ${ZOOM_LEVELS[i].id}`);
   }
-  assert.equal(zoomLevelForViewSize(200).id, "arquipelago");
-  assert.equal(zoomLevelForViewSize(150).id, "ilha");
-  assert.equal(zoomLevelForViewSize(100).id, "cidade");
+  assert.equal(zoomLevelForViewSize(140).id, "cidade");
+  assert.equal(zoomLevelForViewSize(60).id, "cidade");
+  assert.equal(zoomLevelForViewSize(59).id, "bairro");
   assert.equal(zoomLevelForViewSize(40).id, "bairro");
-  assert.equal(zoomLevelForViewSize(20).id, "bairro");
-  assert.equal(zoomLevelForViewSize(8).id, "rua");
-  assert.equal(zoomLevelForViewSize(4.5).id, "predio");
-  assert.ok(zoomLevelForViewSize(100).aggregate, "na cidade as pessoas são agregadas");
-  assert.ok(zoomLevelForViewSize(150).aggregate, "na ilha as pessoas são agregadas");
-  assert.ok(!zoomLevelForViewSize(40).aggregate, "no bairro há corpo detalhado");
+  assert.equal(zoomLevelForViewSize(25).id, "bairro");
+  assert.equal(zoomLevelForViewSize(24).id, "rua");
+  assert.equal(zoomLevelForViewSize(10).id, "rua");
+  assert.equal(zoomLevelForViewSize(9).id, "pessoa");
+  assert.equal(zoomLevelForViewSize(3.5).id, "pessoa");
+  assert.ok(zoomLevelForViewSize(100).aggregate, "na cidade as pessoas são pontos");
+  assert.ok(!zoomLevelForViewSize(40).aggregate, "no bairro há corpo (silhueta)");
+  assert.equal(MIN_VIEW_SIZE, 3.5, "mínimo ~3,5 m: ver a roupa");
   assert.equal(clampViewSize(0), MIN_VIEW_SIZE);
   assert.equal(clampViewSize(10000), MAX_VIEW_SIZE);
+  assert.equal(clampViewSize(10000, 96), 96, "máximo dinâmico da cidade crescida");
+  assert.equal(clampViewSize(2, 96), MIN_VIEW_SIZE);
   assert.equal(clampViewSize(Number.NaN), MIN_VIEW_SIZE);
   assert.equal(viewWidthMeters(10, 2), 40, "viewSize 10 com tela 2:1 cobre 40 m");
   assert.equal(viewWidthMeters(10, 2), distanceMeters({ x: 0, z: 0 }, { x: 40, z: 0 }));
@@ -1179,6 +1183,9 @@ assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV11))), null, "save v1
     normalizeViewOptions({ quality: "alto", showNames: false, showResources: true, showDetail: false }),
     {
       quality: "alto", showNames: false, showResources: true, showDetail: false,
+      // Fase H (v1.6.0): tamanho da interface e reduzir movimento,
+      // ausentes no guardado = padrão (normal / desligado).
+      uiScale: "normal", reduceMotion: false,
       theme: "dia",
       showLandUse: false, showTransport: false, showLandPrice: false,
       showWorks: false, showAlerts: false,
@@ -2330,7 +2337,7 @@ assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV11))), null, "save v1
       const current = target.residents.filter((r) => r.alive && r.homeId === house.id).length;
       for (let i = current; i < 5; i += 1) {
         seq += 1;
-        target.residents.push({ ...template, id: `filler-${house.id}-${seq}`, alive: true, homeId: house.id });
+        target.residents.push({ ...structuredClone(template), id: `filler-${house.id}-${seq}`, alive: true, homeId: house.id });
       }
     }
   };
@@ -2465,7 +2472,7 @@ console.log(JSON.stringify({
     const template = towerWorld.residents[0];
     const current = towerWorld.residents.filter((r) => r.alive && r.homeId === house.id).length;
     for (let i = current; i < 5; i += 1) {
-      towerWorld.residents.push({ ...template, id: `tower-filler-${house.id}-${i}`, alive: true, homeId: house.id });
+      towerWorld.residents.push({ ...structuredClone(template), id: `tower-filler-${house.id}-${i}`, alive: true, homeId: house.id });
     }
   }
   assert.equal(advanceConstruction(towerWorld, (m) => towerLog.push(m)), null, "nada é entregue no dia da encomenda");
@@ -3177,16 +3184,16 @@ assert.equal(migrateWorld(JSON.parse(JSON.stringify(legacyV22))), null, "save v2
 }
 
 // RF-32 (v0.41.0): distância de detalhe por qualidade — baixo some cedo,
-// médio segura até 16 e alto até 26 (viewSize, em unidades do mapa).
+// médio segura até 20 (rua) e alto até 32 (bairro perto) — viewSize em metros.
 assert.equal(detailDistanceForQuality("baixo"), 10);
-assert.equal(detailDistanceForQuality("medio"), 16);
-assert.equal(detailDistanceForQuality("alto"), 26);
+assert.equal(detailDistanceForQuality("medio"), 20);
+assert.equal(detailDistanceForQuality("alto"), 32);
 assert.ok(detailDistanceForQuality("baixo") < detailDistanceForQuality("medio")
   && detailDistanceForQuality("medio") < detailDistanceForQuality("alto"));
-assert.equal(detailVisibleForQuality("medio", 16, true), true, "no limite, o detalhe ainda aparece");
-assert.equal(detailVisibleForQuality("medio", 16.01, true), false, "um pouco além do limite, some");
-assert.equal(detailVisibleForQuality("alto", 26, true), true);
-assert.equal(detailVisibleForQuality("alto", 27, true), false);
+assert.equal(detailVisibleForQuality("medio", 20, true), true, "no limite, o detalhe ainda aparece");
+assert.equal(detailVisibleForQuality("medio", 20.01, true), false, "um pouco além do limite, some");
+assert.equal(detailVisibleForQuality("alto", 32, true), true);
+assert.equal(detailVisibleForQuality("alto", 33, true), false);
 assert.equal(detailVisibleForQuality("baixo", 5, false), false, "camada desligada some mesmo perto");
 assert.equal(detailVisibleForQuality("medio", NaN, true), false, "vista inválida conta como longe");
 // normalizeViewOptions com as camadas novas (v0.41.0): padrão desligado, valor
@@ -3338,7 +3345,7 @@ assert.equal(resolveTheme("automatico", 7), "dourado", "automático segue o rel�
 assert.equal(resolveTheme("automatico", 12), "dia");
 assert.equal(resolveTheme("automatico", 22), "noite");
 assert.equal(resolveTheme("invalido" as never, 12), "dia", "tema inválido cai no dia");
-assert.deepEqual(themePaletteFor("dia"), { sky: 0x9fd8ef, sunColor: 0xffffff, sunIntensity: 3, hemiSky: 0xffffff, hemiGround: 0x5d8a4a, hemiIntensity: 2.4 }, "dia repete a luz atual da cena");
+assert.deepEqual(themePaletteFor("dia"), { sky: 0x9fd8ef, sunColor: 0xffffff, sunIntensity: 3.2, hemiSky: 0xffffff, hemiGround: 0x5d8a4a, hemiIntensity: 1.85 }, "dia: sol manda, hemisfério apoia (modelagem da Fase K)");
 assert.notEqual(themePaletteFor("dourado").sky, themePaletteFor("dia").sky, "dourado muda o céu");
 assert.ok(themePaletteFor("dourado").sunColor !== themePaletteFor("dia").sunColor, "dourado esquenta o sol");
 assert.ok(themePaletteFor("noite").sunIntensity < themePaletteFor("dia").sunIntensity, "à noite a luz cai");
@@ -3369,16 +3376,16 @@ const dayPalette = themePaletteFor("dia");
 const nightPalette = themePaletteFor("noite");
 assert.deepEqual(blendPalettes(dayPalette, nightPalette, 0), dayPalette, "t=0 devolve a primeira paleta");
 assert.deepEqual(blendPalettes(dayPalette, nightPalette, 1), nightPalette, "t=1 devolve a segunda paleta");
-assert.equal(blendPalettes(dayPalette, nightPalette, 0.5).sunIntensity, 1.9, "meio da travessia dia→noite tem sol 1,9");
+assert.equal(blendPalettes(dayPalette, nightPalette, 0.5).sunIntensity, 2, "meio da travessia dia→noite tem sol 2,0");
 assert.ok(blendPalettes(dayPalette, nightPalette, 0.5).sky > nightPalette.sky && blendPalettes(dayPalette, nightPalette, 0.5).sky < dayPalette.sky, "céu do meio fica entre os dois");
 assert.deepEqual(blendPalettes(dayPalette, nightPalette, -1), dayPalette, "t abaixo de 0 trava no zero");
 assert.deepEqual(blendPalettes(dayPalette, nightPalette, 2), nightPalette, "t acima de 1 trava no um");
 assert.deepEqual(themePaletteForHour(12), dayPalette, "meio-dia é a paleta do dia");
-assert.equal(themePaletteForHour(6).sunIntensity, 1.6, "6h é o meio exato entre noite (0,8) e dourado (2,4)");
-assert.equal(themePaletteForHour(8).sunIntensity, 2.7, "8h é o meio exato entre dourado (2,4) e dia (3)");
+assert.equal(themePaletteForHour(6).sunIntensity, 1.75, "6h é o meio exato entre noite (0,8) e dourado (2,7)");
+assert.equal(themePaletteForHour(8).sunIntensity, 2.95, "8h é o meio exato entre dourado (2,7) e dia (3,2)");
 assert.deepEqual(resolveThemePalette("noite", 12), nightPalette, "tema fixo ignora o relógio");
 assert.deepEqual(resolveThemePalette("automatico", 12), dayPalette, "automático ao meio-dia é dia");
-assert.equal(resolveThemePalette("automatico", 6).sunIntensity, 1.6, "automático às 6h já está no meio da travessia");
+assert.equal(resolveThemePalette("automatico", 6).sunIntensity, 1.75, "automático às 6h já está no meio da travessia");
 assert.deepEqual(resolveThemePalette("invalido" as never, 0), dayPalette, "tema inválido cai no dia");
 // Segunda cidade (Fase 7, v0.43.0): especialização pelo terreno da Ilha da
 // Gaivota, nome por seed, fundação por demanda e migração de barco.

@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import {
-  buildingDetailForId, busStopPositions, crosswalkPositions, factoryDetailForId, factoryGatehouseForId, factoryGatehousePosition, houseDetailForId,
-  houseKitDetailForId, hydrantPositions, playgroundRect, plazaBenchPositions, sportsCourtRect, streetLampPositions, streetSignPositions,
+  buildingDetailForId, buildingIdentityFor, busStopPositions, crosswalkPositions, factoryDetailForId, factoryGatehouseForId, factoryGatehousePosition, houseDetailForId,
+  isInsideFootprint, TREE_CANOPY_COLORS, type TreeSpecies,
+  houseKitDetailForId, houseWearForCondition, hydrantPositions, playgroundRect, plazaBenchPositions, plazaTreePositions, sportsCourtRect, streetLampPositions, streetSignPositions,
   trashBinPositions, treeSpeciesForSpot, vegetationScatterForSeed,
 } from "../../../shared/cityDetail";
 import { createCrosswalk, createFence, createHydrant, createPorch, createRoof, createSpeciesTree, createYard } from "./houseKit";
@@ -18,15 +19,128 @@ import type { ProceduralWorld, ResourceKind } from "../../../shared/procedural";
 import { ALERT_COLORS, HOUSING_DEMAND_MARKER_COLOR, LAND_PRICE_COLORS, LAND_USE_COLORS, SHORTAGE_MARKER_COLOR, WORK_COLORS, housingDemandMarkersFor, landPriceTiles, landUseZones, shortageMarkersFor, transportLayer, workForHouse, worstAlertForHouse } from "../../../shared/mapLayers";
 import type { HouseRecord } from "../../../shared/housing";
 import type { ViewOptions } from "../../../shared/viewOptions";
+import {
+  cloudShadowOpacityFor, puddleOpacityFor, windAmplitudeFor, type DayWeather,
+} from "../../../shared/weather";
 import { detailVisibleForQuality, vegetationDensityForQuality, type GraphicsQuality, type ThemePalette } from "../../../shared/viewOptions";
-import { createLabel } from "../ui/label";
+import { createLabel, resetLabelRegistry, signTextureForText } from "../ui/label";
 import {
   SETTLEMENT_HOUSE_SPOTS, SETTLEMENT_LAMP_SPOTS, SETTLEMENT_MARKET_SPOT, SETTLEMENT_PRODUCTION_SPOT, SETTLEMENT_SCHOOL_SPOT,
   SETTLEMENT_TOWNHALL_SPOT, SETTLEMENT_WORK_SPOTS, settlementFestivalActiveToday, settlementRoadStateFor, settlementSchoolQualityFor,
   type SecondCitySpecialization, type SettlementWorkId,
 } from "../../../shared/secondCity";
 
-const material = (color: number) => new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
+/**
+ * Cache de materiais por cor da paleta (Fase L do PLANO-HUD §7.2.4,
+ * v2.0.0): antes cada chamada criava um MeshStandardMaterial novo —
+ * milhares de programas/uniformes iguais. Quem recolore em tempo de
+ * execução (parede/telhado da casa pelo desgaste, marcador de obra/
+ * alerta) clona o material na criação; o fade do detalhe só mexe em
+ * materiais de objetos da camada detalhe, clonados na fusão estática
+ * (`mergeStaticCity`) para não apagar o resto da cidade junto.
+ */
+const materialCache = new Map<number, THREE.MeshStandardMaterial>();
+const material = (color: number) => {
+  let cached = materialCache.get(color);
+  if (!cached) {
+    cached = new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
+    materialCache.set(color, cached);
+  }
+  return cached;
+};
+
+/**
+ * Lote de geometria estática (Fase K): peças repetidas/decorativas da
+ * mesma cor viram UMA malha fundida — faixas da rua, meio-fio, juntas
+ * da calçada, toldos listrados e detalhes de fachada entram sem
+ * explodir draw calls (instanciamento geral continua sendo a Fase L;
+ * aqui é só não piorar o orçamento ao desenhar melhor).
+ */
+function mergeGeometries(geometries: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  let vertexCount = 0;
+  const parts = geometries.map((geometry) => {
+    const flat = geometry.index ? geometry.toNonIndexed() : geometry;
+    vertexCount += flat.getAttribute("position").count;
+    return flat;
+  });
+  const position = new Float32Array(vertexCount * 3);
+  const normal = new Float32Array(vertexCount * 3);
+  const uv = new Float32Array(vertexCount * 2);
+  let offset = 0;
+  for (const part of parts) {
+    const count = part.getAttribute("position").count;
+    position.set(part.getAttribute("position").array as Float32Array, offset * 3);
+    normal.set(part.getAttribute("normal").array as Float32Array, offset * 3);
+    const partUv = part.getAttribute("uv");
+    if (partUv) uv.set(partUv.array as Float32Array, offset * 2);
+    offset += count;
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute("position", new THREE.BufferAttribute(position, 3));
+  merged.setAttribute("normal", new THREE.BufferAttribute(normal, 3));
+  merged.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  return merged;
+}
+
+class GeoBatch {
+  private byColor = new Map<number, THREE.BufferGeometry[]>();
+
+  add(
+    geometry: THREE.BufferGeometry, color: number,
+    x = 0, y = 0, z = 0,
+    rotation: { x?: number; y?: number; z?: number } = {},
+    scale: { x?: number; y?: number; z?: number } = {},
+  ) {
+    const matrix = new THREE.Matrix4().compose(
+      new THREE.Vector3(x, y, z),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(rotation.x ?? 0, rotation.y ?? 0, rotation.z ?? 0)),
+      new THREE.Vector3(scale.x ?? 1, scale.y ?? 1, scale.z ?? 1),
+    );
+    geometry.applyMatrix4(matrix);
+    const list = this.byColor.get(color) ?? [];
+    list.push(geometry);
+    this.byColor.set(color, list);
+    return this;
+  }
+
+  box(
+    width: number, height: number, depth: number, color: number,
+    x = 0, y = height / 2, z = 0,
+    rotation: { x?: number; y?: number; z?: number } = {},
+  ) {
+    return this.add(new THREE.BoxGeometry(width, height, depth), color, x, y, z, rotation);
+  }
+
+  cylinder(
+    radiusTop: number, radiusBottom: number, height: number, color: number,
+    x = 0, y = height / 2, z = 0,
+    rotation: { x?: number; y?: number; z?: number } = {},
+    segments = 12,
+  ) {
+    return this.add(
+      new THREE.CylinderGeometry(radiusTop, radiusBottom, height, segments),
+      color, x, y, z, rotation);
+  }
+
+  sphere(
+    radius: number, color: number, x = 0, y = radius, z = 0,
+    scale: { x?: number; y?: number; z?: number } = {},
+  ) {
+    return this.add(new THREE.SphereGeometry(radius, 10, 7), color, x, y, z, {}, scale);
+  }
+
+  build(options: { castShadow?: boolean; receiveShadow?: boolean; layer?: string } = {}): THREE.Group {
+    const group = new THREE.Group();
+    if (options.layer) group.userData.viewLayer = options.layer;
+    for (const [color, geometries] of this.byColor) {
+      const mesh = new THREE.Mesh(mergeGeometries(geometries), material(color));
+      mesh.castShadow = options.castShadow ?? true;
+      mesh.receiveShadow = options.receiveShadow ?? true;
+      group.add(mesh);
+    }
+    return group;
+  }
+}
 
 /** Materiais que acendem à noite (janelas acesas e postes). Compartilhados:
  *  `applyDayNight` liga/desliga os dois de uma vez, sem varrer a cena. O
@@ -41,8 +155,34 @@ const lampLightMaterial = new THREE.MeshStandardMaterial({
 export function applyDayNight(night: boolean, lampGlowFactor = 1) {
   const glow = typeof lampGlowFactor === "number" && Number.isFinite(lampGlowFactor)
     ? Math.min(1, Math.max(0, lampGlowFactor)) : 1;
-  litWindowMaterial.emissiveIntensity = night ? 1.35 : 0;
-  lampLightMaterial.emissiveIntensity = night ? 1.6 * glow : 0;
+  // Brilho contido (Fase K, §6.1): janela e poste acendem sem estourar
+  // nem competir com o HUD cinza nos três temas de luz.
+  litWindowMaterial.emissiveIntensity = night ? 1.05 : 0;
+  lampLightMaterial.emissiveIntensity = night ? 1.25 * glow : 0;
+  lampGlowMaterial.opacity = night ? 0.5 * glow : 0;
+}
+
+/** Halo dos postes à noite: um Points aditivo só (1 draw call) com
+ *  textura radial suave, nas posições reais dos postes. */
+const lampGlowMaterial = new THREE.PointsMaterial({
+  color: 0xffdf9e, size: 4.6, sizeAttenuation: true, transparent: true,
+  opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
+});
+
+function radialGlowTexture(): THREE.Texture {
+  const canvas = document.createElement("canvas");
+  canvas.width = 128;
+  canvas.height = 128;
+  const context = canvas.getContext("2d")!;
+  const gradient = context.createRadialGradient(64, 64, 2, 64, 64, 64);
+  gradient.addColorStop(0, "rgba(255,240,200,0.9)");
+  gradient.addColorStop(0.35, "rgba(255,220,150,0.35)");
+  gradient.addColorStop(1, "rgba(255,220,150,0)");
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, 128, 128);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
 }
 
 /** Luzes da cena para o tema (RF-32, v0.48.0): o sol e o hemisfério são
@@ -51,6 +191,50 @@ export function applyDayNight(night: boolean, lampGlowFactor = 1) {
  *  referências são atualizadas junto). */
 let themeSun: THREE.DirectionalLight | undefined;
 let themeHemi: THREE.HemisphereLight | undefined;
+
+/** Direção do sol por tema de luz (Fase K): dia alto, dourado baixo
+ *  (sombra longa), noite lua alta e fria. */
+const SUN_DIRECTIONS: Record<string, THREE.Vector3> = {
+  dia: new THREE.Vector3(0.45, 1, 0.32).normalize(),
+  dourado: new THREE.Vector3(-0.85, 0.42, 0.35).normalize(),
+  noite: new THREE.Vector3(-0.35, 1, -0.45).normalize(),
+};
+let sunDirection = SUN_DIRECTIONS.dia;
+
+export function applySunTheme(theme: "dia" | "dourado" | "noite") {
+  sunDirection = SUN_DIRECTIONS[theme] ?? SUN_DIRECTIONS.dia;
+}
+
+/**
+ * Mapa de sombra ajustado à vista (Fase K, §6.1): o frustum ortográfico
+ * segue o alvo da câmera e encolhe com o zoom — sombra suave e nítida
+ * na rua, sem desperdiçar o mapa inteiro na cidade toda quando se está
+ * olhando uma pessoa. Chamado pelo cliente a cada mudança de vista.
+ */
+export function updateSunShadow(
+  target: { x: number; z: number }, viewSize: number, aspect: number,
+) {
+  if (!themeSun) return;
+  const radius = Math.max(16, Math.min(175, viewSize * Math.max(1.15, aspect) * 1.12));
+  const distance = radius * 2.4 + 60;
+  themeSun.position.set(
+    target.x + sunDirection.x * distance,
+    sunDirection.y * distance,
+    target.z + sunDirection.z * distance,
+  );
+  themeSun.target.position.set(target.x, 0, target.z);
+  themeSun.target.updateMatrixWorld();
+  const shadowCamera = themeSun.shadow.camera;
+  shadowCamera.left = -radius;
+  shadowCamera.right = radius;
+  shadowCamera.top = radius;
+  shadowCamera.bottom = -radius;
+  shadowCamera.near = 1;
+  shadowCamera.far = distance * 2.2;
+  shadowCamera.updateProjectionMatrix();
+  themeSun.shadow.bias = -0.0004;
+  themeSun.shadow.normalBias = Math.max(0.08, Math.min(0.9, radius / 160));
+}
 
 /** Aplica a paleta de um tema resolvido à cena: céu/neblina, cor e
  *  intensidade do sol/lua e do hemisfério. Sem cena ou sem luzes, não faz
@@ -69,10 +253,20 @@ export function applyTheme(scene: THREE.Scene, palette: ThemePalette) {
   }
 }
 
-/** Paredes das casas por id (v0.21.0): material e cor-base de cada casa,
- *  para a conservação dessaturar a parede sem reconstruir a cena. */
-const houseWallMaterials = new Map<string, { material: THREE.MeshStandardMaterial; baseColor: THREE.Color }>();
+/** Parede+telhado de cada casa numa malha só com cor por vértice
+ *  (Fase L, v2.0.0): o desgaste (Fase K) recolore os vértices da
+ *  parede e do telhado sem reconstruir a cena — antes eram 2–3
+ *  malhas e materiais próprios por casa. */
+interface HouseWearMesh {
+  mesh: THREE.Mesh;
+  wall: { start: number; count: number; baseColor: THREE.Color };
+  roof: Array<{ start: number; count: number; baseColor: THREE.Color }>;
+  lastCondition: number;
+}
+const houseWearMeshes = new Map<string, HouseWearMesh>();
 const wornWallColor = new THREE.Color(0x8a7f6d);
+const houseStainMaterials = new Map<string, THREE.MeshStandardMaterial>();
+const wornRoofColor = new THREE.Color(0x6e6259);
 
 /** Dessatura a parede de cada casa conforme a condição (v15): casa nova
  *  mantém a cor; casa degradada lê "precisando de reforma" à distância. */
@@ -104,9 +298,12 @@ function createHouseMarker(
   group.position.set(lot.x, markerHeightForLot(), lot.z);
   group.visible = false;
   group.userData.viewLayer = layer;
+  // Material próprio (não o do cache): applyHouseAlerts recolore o marcador.
   const mesh = layer === "obras"
-    ? new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.7, 8), material(0x42a5f5))
-    : new THREE.Mesh(new THREE.OctahedronGeometry(0.32), material(0xef5350));
+    ? new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.7, 8),
+      new THREE.MeshStandardMaterial({ color: 0x42a5f5, roughness: 0.85 }))
+    : new THREE.Mesh(new THREE.OctahedronGeometry(0.32),
+      new THREE.MeshStandardMaterial({ color: 0xef5350, roughness: 0.85 }));
   // Cone de obra com a ponta para baixo, como um alfinete sobre o canteiro.
   if (layer === "obras") mesh.rotation.x = Math.PI;
   mesh.castShadow = true;
@@ -221,6 +418,18 @@ let vegetationGroup: THREE.Group | null = null;
  *  baixo 40%, médio 70%, alto 100% — na ordem determinística do espalhamento. */
 export function applyVegetationDensity(quality: GraphicsQuality) {
   if (!vegetationGroup) return;
+  // Depois da fusão estática (Fase L) a vegetação vive em faixas de
+  // densidade: faixa 0 = primeiros 40% dos pés, 1 = até 70%, 2 = resto.
+  const tiers = vegetationGroup.children.filter(
+    (child) => child.userData.vegetationTier !== undefined);
+  if (tiers.length > 0) {
+    const fraction = vegetationDensityForQuality(quality);
+    const visibleTiers = fraction <= 0.4 ? 1 : fraction <= 0.7 ? 2 : 3;
+    for (const tier of tiers) {
+      tier.visible = (tier.userData.vegetationTier as number) < visibleTiers;
+    }
+    return;
+  }
   const visibleCount = Math.round(vegetationGroup.children.length * vegetationDensityForQuality(quality));
   vegetationGroup.children.forEach((child, index) => {
     child.visible = index < visibleCount;
@@ -240,6 +449,76 @@ export function applyBuiltHouses(
  *  existem na cena inicial — o grupo nasce quando o registro aparece. */
 const growthHouseGroups = new Map<string, THREE.Group>();
 const growthBuildingGroups = new Map<string, THREE.Group>();
+/** Canteiros de obra por demanda (Fase J): andaime visível no lote da
+ *  obra — antes, obra de prédio de serviço não tinha desenho nenhum e
+ *  não havia o que clicar. Nasce/morre com o projeto. */
+const projectSiteGroups = new Map<string, THREE.Group>();
+
+/**
+ * Limpa o estado de módulo da cena (Fase J): ao recriar a cidade
+ * (troca de seed ou grade de lotes nova vinda do servidor), os mapas
+ * de casas/prédios/marcadores da cena antiga não podem bloquear a
+ * criação dos grupos na cena nova.
+ */
+export function resetCityModuleState() {
+  houseWearMeshes.clear();
+  houseStainMaterials.clear();
+  resetLabelRegistry();
+  windCanopies.length = 0;
+  cloudShadowGroup = null;
+  puddleMaterialRef = null;
+  housePlaqueMaterials.clear();
+  houseScaffoldGroups.clear();
+  houseWorkMarkers.clear();
+  houseAlertMarkers.clear();
+  shortageMarkers.clear();
+  housingDemandMarkers.clear();
+  growthHouseGroups.clear();
+  growthBuildingGroups.clear();
+  projectSiteGroups.clear();
+  vegetationGroup = null;
+}
+
+/** Canteiro: fundação, postes de andaime, tábuas e pilha de material.
+ *  A altura da estrutura parcial segue a etapa da obra. */
+function createProjectSite(
+  lot: { x: number; z: number; w: number; d: number },
+  stageIndex: number,
+  label: string,
+): THREE.Group {
+  const group = new THREE.Group();
+  group.position.set(lot.x, 0, lot.z);
+  const w = Math.min(lot.w - 3, 11);
+  const d = Math.min(lot.d - 5, 13);
+  const wallH = [0.35, 1.6, 2.6, 3.2][Math.min(3, Math.max(0, stageIndex))];
+  // Laje/fundação e paredes parciais (frente aberta para ler o canteiro).
+  group.add(box(w, 0.22, d, 0xbcaaa4, 0, 0.11, 0));
+  group.add(box(w, wallH, 0.35, 0xd7ccc8, 0, wallH / 2, -d / 2));
+  group.add(box(0.35, wallH, d, 0xd7ccc8, -w / 2, wallH / 2, 0));
+  group.add(box(0.35, wallH, d, 0xcfc4bb, w / 2, wallH / 2, 0));
+  if (stageIndex >= 2) {
+    // Telhado começando: duas águas parciais.
+    const roofL = box(w / 2 + 0.4, 0.14, d + 0.4, 0x8d6e63, -w / 4, wallH + 0.55, 0);
+    roofL.rotation.z = 0.42;
+    group.add(roofL);
+    const roofR = box(w / 2 + 0.4, 0.14, d + 0.4, 0x795548, w / 4, wallH + 0.55, 0);
+    roofR.rotation.z = -0.42;
+    group.add(roofR);
+  }
+  // Andaime laranja na frente + tábuas.
+  for (const x of [-w / 2, 0, w / 2]) {
+    group.add(box(0.12, 3.4, 0.12, 0xe65100, x, 1.7, d / 2 + 0.7));
+  }
+  group.add(box(w + 0.4, 0.09, 0.5, 0x8d6e63, 0, 2.2, d / 2 + 0.7));
+  group.add(box(w + 0.4, 0.09, 0.5, 0x8d6e63, 0, 3.35, d / 2 + 0.7));
+  // Pilhas de madeira e pedra do material comprado.
+  group.add(box(1.8, 0.5, 0.9, 0xa1887f, -w / 2 + 1.2, 0.25, d / 2 + 1.8));
+  group.add(box(1.4, 0.6, 1.0, 0x90a4ae, w / 2 - 1.1, 0.3, d / 2 + 1.8));
+  const sign = createLabel(`Obra: ${label}`, 0.62, "obra");
+  sign.position.set(0, 4.1, 0);
+  group.add(sign);
+  return group;
+}
 
 /** Cor do prédio de serviço por tipo (Fase D). */
 const GROWTH_BUILDING_COLORS: Record<string, number> = {
@@ -259,7 +538,8 @@ const GROWTH_BUILDING_COLORS: Record<string, number> = {
  * que o registro aparece — sem recriar a cena. O andaime do canteiro some
  * na entrega; depois disso a reforma (applyHouseConditions) assume.
  */
-export function applyGrowthBuildings(scene: THREE.Scene, world: WorldState) {
+export function applyGrowthBuildings(scene: THREE.Scene, world: WorldState): boolean {
+  let createdGroup = false;
   const kitHouseIds = new Set<string>(cityLayout.houses.map((house) => house.id));
   for (const house of world.houses ?? []) {
     if (kitHouseIds.has(house.id)) continue;
@@ -272,10 +552,38 @@ export function applyGrowthBuildings(scene: THREE.Scene, world: WorldState) {
       group.name = `casa-crescimento-${house.id}`;
       scene.add(group);
       growthHouseGroups.set(house.id, group);
+      createdGroup = true;
     }
     if ((house.constructionProgress ?? 100) < 100) {
       const scaffold = houseScaffoldGroups.get(house.id);
       if (scaffold) scaffold.visible = true;
+    }
+  }
+  // Canteiros das obras ativas (Fase J): um andaime por projeto no
+  // lote dele; some na entrega (o prédio/casa assume o lugar).
+  const activeProjects = (world.growth?.projects ?? []).filter(
+    (project) => project.stageIndex < 4,
+  );
+  const seenProjects = new Set<string>();
+  for (const project of activeProjects) {
+    seenProjects.add(project.id);
+    const lot = lotById(project.lotId);
+    if (!lot) continue;
+    const existing = projectSiteGroups.get(project.id);
+    const stageKey = `stage-${project.stageIndex}`;
+    if (existing && existing.userData.stageKey === stageKey) continue;
+    if (existing) scene.remove(existing);
+    const label = project.kind === "casa" ? "casa nova" : project.kind;
+    const group = createProjectSite(lot, project.stageIndex, label);
+    group.userData.stageKey = stageKey;
+    scene.add(group);
+    projectSiteGroups.set(project.id, group);
+    createdGroup = true;
+  }
+  for (const [id, group] of projectSiteGroups) {
+    if (!seenProjects.has(id)) {
+      scene.remove(group);
+      projectSiteGroups.delete(id);
     }
   }
   for (const building of world.growth?.buildings ?? []) {
@@ -285,20 +593,42 @@ export function applyGrowthBuildings(scene: THREE.Scene, world: WorldState) {
     const layout = {
       id: building.id, name: building.name, x: lot.x, z: lot.z,
       color: GROWTH_BUILDING_COLORS[building.kind] ?? 0x90a4ae,
-    } as FactoryLayout;
+      kind: building.kind,
+    } as FactoryLayout & { kind: string };
     const group = createFactory(layout, buildingSizeForLot(lot));
     scene.add(group);
     growthBuildingGroups.set(building.id, group);
+    createdGroup = true;
   }
+  // Casa/prédio/canteiro novo entra fundido como o resto (Fase L): a
+  // fusão pula o que já está fundido, então rodar de novo é barato e
+  // só acontece quando um grupo nasce — nunca por sincronização.
+  if (createdGroup) mergeStaticCity(scene);
+  return createdGroup;
 }
 
 export function applyHouseConditions(houses: Array<{ id: string; condition: number; ownerId?: string | null; renovationStartedDay?: number; renovationProgress?: number }>) {
   for (const house of houses) {
-    const entry = houseWallMaterials.get(house.id);
-    if (entry) {
-      const wear = Math.max(0, Math.min(1, (100 - house.condition) / 100)) * 0.55;
-      entry.material.color.copy(entry.baseColor).lerp(wornWallColor, wear);
+    const wear = houseWearForCondition(house.condition);
+    const entry = houseWearMeshes.get(house.id);
+    if (entry && entry.lastCondition !== house.condition) {
+      entry.lastCondition = house.condition;
+      const colorAttr = entry.mesh.geometry.getAttribute("color") as THREE.BufferAttribute;
+      const paint = (
+        range: { start: number; count: number; baseColor: THREE.Color },
+        worn: THREE.Color, lerp: number,
+      ) => {
+        const color = range.baseColor.clone().lerp(worn, lerp);
+        for (let i = 0; i < range.count; i += 1) {
+          colorAttr.setXYZ(range.start + i, color.r, color.g, color.b);
+        }
+      };
+      paint(entry.wall, wornWallColor, wear.wallLerp);
+      for (const roof of entry.roof) paint(roof, wornRoofColor, wear.roofLerp);
+      colorAttr.needsUpdate = true;
     }
+    const stain = houseStainMaterials.get(house.id);
+    if (stain) stain.opacity = wear.stainOpacity;
     const plaque = housePlaqueMaterials.get(house.id);
     if (plaque && house.ownerId !== undefined) {
       plaque.color.setHex(house.ownerId ? 0x2e7d32 : 0x9e9e9e);
@@ -316,11 +646,19 @@ export function applyHouseConditions(houses: Array<{ id: string; condition: numb
  *  comércio entre cidades — o cliente move o mesmo grupo pela rota do mar
  *  a cada sincronização do mundo (posição pura de `shared/boat.ts`); sem
  *  mundo carregado ele fica atracado no píer principal. */
+/** Referências cacheadas por cena (Fase L): `getObjectByName` varre a
+ *  cena inteira e era chamado a cada sincronização (4×/s). */
+let boatCache: { scene: THREE.Scene; boat: THREE.Object3D | undefined } | undefined;
+let settlementCache: { scene: THREE.Scene; settlement: THREE.Object3D | undefined } | undefined;
+
 export function applyBoatPosition(
   scene: THREE.Scene,
   position: { x: number; y: number; z: number; angle: number },
 ) {
-  const boat = scene.getObjectByName("barco-comercio");
+  if (boatCache?.scene !== scene) {
+    boatCache = { scene, boat: scene.getObjectByName("barco-comercio") };
+  }
+  const boat = boatCache.boat;
   if (!boat) return;
   boat.position.set(position.x, position.y, position.z);
   boat.rotation.y = position.angle;
@@ -349,7 +687,10 @@ export function applySecondCity(
   services: readonly string[] = [],
   day = 1,
 ) {
-  const settlement = scene.getObjectByName("segunda-cidade");
+  if (settlementCache?.scene !== scene) {
+    settlementCache = { scene, settlement: scene.getObjectByName("segunda-cidade") };
+  }
+  const settlement = settlementCache.settlement;
   if (!settlement) return;
   settlement.visible = founded;
   if (!founded) return;
@@ -435,6 +776,234 @@ export function applyDetailDistance(scene: THREE.Scene, quality: GraphicsQuality
   if (vegetationGroup) vegetationGroup.visible = visible;
 }
 
+/**
+ * Fade do detalhe nos níveis de leitura (Fase I do PLANO-HUD §5, v1.7.0):
+ * em vez de ligar/desligar de uma vez no limite da qualidade, o detalhe
+ * decorativo atravessa uma faixa de zoom com opacidade cruzada. Raízes e
+ * materiais são coletados 1× por sincronização (refreshDetailFadeCache),
+ * nunca por frame; os materiais compartilhados de janela/poste aceso
+ * ficam fora para o fade não apagar as janelas dos prédios junto.
+ */
+interface DetailFadeCache {
+  roots: THREE.Object3D[];
+  materials: Array<{ material: THREE.Material; opacity: number; transparent: boolean }>;
+  lastFade: number;
+}
+const detailFadeCaches = new WeakMap<THREE.Scene, DetailFadeCache>();
+
+export function refreshDetailFadeCache(scene: THREE.Scene) {
+  const roots: THREE.Object3D[] = [];
+  scene.traverse((object) => {
+    if (object.userData.viewLayer === "detalhe" && object.parent !== vegetationGroup) {
+      roots.push(object);
+    }
+  });
+  if (vegetationGroup && vegetationGroup.parent === scene) roots.push(vegetationGroup);
+  const materials: DetailFadeCache["materials"] = [];
+  const seen = new Set<THREE.Material>();
+  // Base preservada entre coletas: coletar no meio de um fade não pode
+  // registrar a opacidade já desvanecida como se fosse a original.
+  const previousBases = new Map(
+    (detailFadeCaches.get(scene)?.materials ?? []).map((entry) => [entry.material, entry]),
+  );
+  for (const root of roots) {
+    root.traverse((object) => {
+      const objectMaterials = (object as THREE.Mesh).material as
+        THREE.Material | THREE.Material[] | undefined;
+      if (!objectMaterials) return;
+      for (const material of Array.isArray(objectMaterials) ? objectMaterials : [objectMaterials]) {
+        if (seen.has(material) || material === litWindowMaterial || material === lampLightMaterial) continue;
+        seen.add(material);
+        const previous = previousBases.get(material);
+        materials.push(previous ?? {
+          material, opacity: material.opacity, transparent: material.transparent,
+        });
+      }
+    });
+  }
+  const previous = detailFadeCaches.get(scene);
+  detailFadeCaches.set(scene, { roots, materials, lastFade: previous?.lastFade ?? -1 });
+}
+
+export function applyDetailFade(
+  scene: THREE.Scene, fade: number,
+  focus?: { x: number; z: number }, chunkRadiusM?: number,
+) {
+  let cache = detailFadeCaches.get(scene);
+  if (!cache) {
+    refreshDetailFadeCache(scene);
+    cache = detailFadeCaches.get(scene)!;
+  }
+  const clamped = Math.max(0, Math.min(1, fade));
+  const visible = clamped > 0.02;
+  for (const root of cache.roots) {
+    // LOD de detalhe por chunk (Fase L, §7.2.5): detalhe fundido longe
+    // do foco nem entra no frustum de sombra — só o bairro em volta da
+    // câmera desenha poste, cerca e quintal. Raiz sem chunk (copa do
+    // vento, andaime, vegetação) segue só o fade, como antes.
+    const center = root.userData.chunkCenter as { x: number; z: number } | undefined;
+    const nearFocus = !center || !focus || chunkRadiusM === undefined
+      || Math.hypot(center.x - focus.x, center.z - focus.z) <= chunkRadiusM;
+    root.visible = visible && nearFocus;
+  }
+  if (Math.abs(clamped - cache.lastFade) < 0.01 && (clamped === 1) === (cache.lastFade === 1)) return;
+  cache.lastFade = clamped;
+  for (const entry of cache.materials) {
+    if (clamped >= 1) {
+      entry.material.opacity = entry.opacity;
+      if (entry.material.transparent !== entry.transparent) {
+        entry.material.transparent = entry.transparent;
+        entry.material.needsUpdate = true;
+      }
+    } else {
+      if (!entry.material.transparent) {
+        entry.material.transparent = true;
+        entry.material.needsUpdate = true;
+      }
+      entry.material.opacity = entry.opacity * clamped;
+    }
+  }
+}
+
+/**
+ * Clima com presença (Fase K, §6.1): sombra de nuvem atravessando a
+ * cidade, poças com reflexo simples na rua quando chove e vento nas
+ * copas das árvores. Chuva/neblina já existiam (main.ts); aqui é a
+ * leitura do clima no chão e nas árvores — opacidades com teto baixo
+ * (shared/weather.ts), nunca escondendo informação.
+ */
+let cloudShadowGroup: THREE.Group | null = null;
+let cloudShadowMaterial: THREE.MeshBasicMaterial | null = null;
+let puddleMaterialRef: THREE.MeshStandardMaterial | null = null;
+let weatherVisual: DayWeather = { kind: "clear", intensity: 0, label: "limpo" };
+let cloudOffset = { x: -70, z: -30 };
+const windCanopies: Array<{
+  object: THREE.Object3D; phase: number; baseRotationZ: number; baseRotationX: number;
+}> = [];
+
+function cloudShadowTexture(): THREE.Texture {
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 256;
+  const context = canvas.getContext("2d")!;
+  // Três manchas suaves sobrepostas = nuvem irregular, sem borda dura.
+  for (const [cx, cy, r] of [[128, 128, 105], [80, 105, 70], [180, 150, 78]] as const) {
+    const gradient = context.createRadialGradient(cx, cy, 4, cx, cy, r);
+    gradient.addColorStop(0, "rgba(30,40,52,0.55)");
+    gradient.addColorStop(0.65, "rgba(30,40,52,0.28)");
+    gradient.addColorStop(1, "rgba(30,40,52,0)");
+    context.fillStyle = gradient;
+    context.beginPath();
+    context.arc(cx, cy, r, 0, Math.PI * 2);
+    context.fill();
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function createWeatherVisuals(scene: THREE.Scene) {
+  cloudShadowMaterial = new THREE.MeshBasicMaterial({
+    map: cloudShadowTexture(), transparent: true, opacity: 0.07,
+    depthWrite: false,
+  });
+  cloudShadowGroup = new THREE.Group();
+  for (const [dx, dz, size] of [[0, 0, 95], [55, 28, 70], [-62, 34, 62]] as const) {
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(size, size * 0.72), cloudShadowMaterial);
+    plane.rotation.x = -Math.PI / 2;
+    plane.position.set(dx, 0.24, dz);
+    plane.renderOrder = 3;
+    cloudShadowGroup.add(plane);
+  }
+  cloudShadowGroup.position.set(cloudOffset.x, 0, cloudOffset.z);
+  scene.add(cloudShadowGroup);
+
+  // Poças: elipses determinísticas sobre as pistas (fora dos
+  // cruzamentos e da praça), fundidas numa malha só.
+  const puddleGeometries: THREE.BufferGeometry[] = [];
+  let seed = 41;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  for (const street of streets) {
+    for (let i = 0; i < 7; i += 1) {
+      const along = (rand() - 0.5) * (street.axis === "x" ? cityLayout.width - 60 : cityLayout.depth - 60);
+      const across = (rand() - 0.5) * 4.6;
+      const x = street.axis === "x" ? along : street.at + across;
+      const z = street.axis === "x" ? street.at + across : along;
+      if (Math.abs(x) < 24 && Math.abs(z) < 19) continue; // praça
+      const radius = 0.9 + rand() * 1.5;
+      const geometry = new THREE.CircleGeometry(radius, 18);
+      geometry.rotateX(-Math.PI / 2);
+      geometry.scale(1.5, 1, 0.75);
+      geometry.rotateY(rand() * Math.PI);
+      geometry.translate(x, 0.095, z);
+      puddleGeometries.push(geometry);
+    }
+  }
+  puddleMaterialRef = new THREE.MeshStandardMaterial({
+    color: 0xa8cdea, roughness: 0.12, metalness: 0.35,
+    transparent: true, opacity: 0, depthWrite: false,
+  });
+  const puddles = new THREE.Mesh(mergeGeometries(puddleGeometries), puddleMaterialRef);
+  puddles.renderOrder = 2;
+  puddles.receiveShadow = true;
+  scene.add(puddles);
+}
+
+/** Clima do dia (sincronização): opacidades-alvo da nuvem e das poças. */
+export function applyWeatherVisuals(weather: DayWeather) {
+  weatherVisual = weather;
+  if (cloudShadowMaterial) cloudShadowMaterial.opacity = cloudShadowOpacityFor(weather);
+  if (puddleMaterialRef) puddleMaterialRef.opacity = puddleOpacityFor(weather);
+}
+
+/** Animação do clima (1× por frame): nuvem deriva sobre a vista e
+ *  recicla do outro lado; copas balançam com a amplitude do clima. */
+export function animateWeatherVisuals(
+  timeMs: number, dtSeconds: number,
+  target: { x: number; z: number }, reduceMotion: boolean,
+) {
+  if (cloudShadowGroup && !reduceMotion) {
+    const speed = weatherVisual.kind === "rain" ? 3.2 : 1.9;
+    cloudOffset.x += speed * dtSeconds;
+    cloudOffset.z += speed * 0.32 * dtSeconds;
+    // Recicla em volta do alvo: a sombra sempre atravessa a vista.
+    if (cloudOffset.x > target.x + 150) cloudOffset.x = target.x - 150;
+    if (cloudOffset.z > target.z + 110) cloudOffset.z = target.z - 110;
+    cloudShadowGroup.position.set(cloudOffset.x, 0, cloudOffset.z);
+  }
+  if (reduceMotion) return;
+  const amplitude = windAmplitudeFor(weatherVisual);
+  const t = timeMs / 1000;
+  for (const canopy of windCanopies) {
+    const sway = Math.sin(t * 1.35 + canopy.phase) * amplitude
+      + Math.sin(t * 2.7 + canopy.phase * 1.7) * amplitude * 0.35;
+    canopy.object.rotation.z = canopy.baseRotationZ + sway;
+    canopy.object.rotation.x = canopy.baseRotationX + sway * 0.55;
+  }
+}
+
+/** Coleta as copas marcadas (userData.canopy) fora da vegetação do
+ *  entorno — o vento é leitura da rua/praça, não da floresta distante. */
+function collectWindCanopies(scene: THREE.Scene) {
+  windCanopies.length = 0;
+  scene.traverse((object) => {
+    if (!object.userData.canopy) return;
+    let parent: THREE.Object3D | null = object.parent;
+    while (parent) {
+      if (parent === vegetationGroup) return;
+      parent = parent.parent;
+    }
+    const worldPos = new THREE.Vector3();
+    object.getWorldPosition(worldPos);
+    windCanopies.push({
+      object,
+      phase: (worldPos.x * 0.37 + worldPos.z * 0.53) % (Math.PI * 2),
+      baseRotationZ: object.rotation.z,
+      baseRotationX: object.rotation.x,
+    });
+  });
+}
+
 function glowBox(width: number, height: number, depth: number, lit: boolean, x = 0, y = height / 2, z = 0) {
   const mesh = new THREE.Mesh(
     new THREE.BoxGeometry(width, height, depth),
@@ -461,6 +1030,7 @@ function createTree(kind: "round" | "pine" | "palm") {
       frond.position.set(Math.cos(angle) * 0.42, 1.45, Math.sin(angle) * 0.42);
       frond.rotation.set(Math.sin(angle) * 1.1, 0, -Math.cos(angle) * 1.1);
       frond.castShadow = true;
+      frond.userData.canopy = true;
       group.add(frond);
     }
     return group;
@@ -470,11 +1040,13 @@ function createTree(kind: "round" | "pine" | "palm") {
     const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.55, 10, 8), material(0x388e3c));
     canopy.position.y = 1.15;
     canopy.castShadow = true;
+    canopy.userData.canopy = true;
     group.add(canopy);
   } else {
     const canopy = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.4, 8), material(0x2e7d32));
     canopy.position.y = 1.25;
     canopy.castShadow = true;
+    canopy.userData.canopy = true;
     group.add(canopy);
   }
   return group;
@@ -543,80 +1115,272 @@ function createFactory(factory: FactoryLayout, size: { w: number; d: number }) {
 
   const w = size.w;
   const d = size.d;
-  const h = factory.id === "usina" ? 6 : 4.5;
+  // Identidade de função (Fase K, §6.1): forma + placa antes do nome.
+  // Prédio de crescimento traz o tipo em `kind` (hospital, templo...).
+  const kind = (factory as FactoryLayout & { kind?: string }).kind ?? factory.id;
+  const identity = buildingIdentityFor(kind);
+  const accent = identity.accent;
+  const h = kind === "usina" ? 6 : kind === "templo" || kind === "bombeiros" ? 5 : 4.5;
   const front = d / 2;
-  const building = box(w, h, d, factory.color);
+  const detail = factoryDetailForId(factory.id);
+  const buildingDetail = buildingDetailForId(factory.id, factory.name);
+  const batch = new GeoBatch();
+
+  // Corpo com cor suavizada para creme (a cor cheia vira assinatura na
+  // faixa/placa, não parede gritando) + embasamento + cornija.
+  const wallColor = new THREE.Color(factory.color)
+    .lerp(new THREE.Color(0xf3ead8), kind === "usina" || kind === "oficina" ? 0.18 : 0.42)
+    .getHex();
+  const building = box(w, h, d, wallColor);
   building.userData.factory = factory;
   group.add(building);
-  group.add(box(w + 0.4, 0.32, d + 0.4, 0x34495e, 0, h + 0.16, 0));
-  group.add(box(0.65, 2.9, 0.65, 0xbdc3c7, -w / 2 + 0.7, h + 1.45, -d / 2 + 0.7));
-  group.add(box(1.15, 1.6, 0.12, 0x2c3e50, 0, 0.8, front + 0.06));
-  // RF-31 (v0.14.0): janelas da frente e das laterais, algumas acesas à noite.
-  const detail = factoryDetailForId(factory.id);
-  for (const x of [-w / 4, w / 4]) {
-    group.add(glowBox(0.85, 0.7, 0.1, detail.litSideWindows[x < 0 ? 0 : 1], x, h * 0.6, front + 0.05));
+  batch.box(w + 0.3, 0.5, d + 0.3, 0x8d8578, 0, 0.25, 0); // embasamento
+  // Telhado: superfície em tom quente + parapeto em moldura (Fase K) —
+  // antes era uma laje escura única que lia como buraco de cima.
+  const roofTone = kind === "padaria" ? 0xb5654a
+    : kind === "mercado" ? 0x7a8b6f
+    : kind === "usina" || kind === "oficina" ? 0x707880
+    : 0x8a7a68;
+  batch.box(w + 0.2, 0.14, d + 0.2, roofTone, 0, h + 0.07, 0);
+  for (const side of [-1, 1]) {
+    batch.box(w + 0.45, 0.42, 0.24, 0x4a423c, 0, h + 0.21, side * (d / 2 + 0.1));
+    batch.box(0.24, 0.42, d + 0.45, 0x4a423c, side * (w / 2 + 0.1), h + 0.21, 0);
+  }
+  // Faixas de telha no telhado (textura de mapa).
+  for (let rz = -d / 2 + 1.6; rz < d / 2 - 0.8; rz += 1.6) {
+    batch.box(w - 0.6, 0.16, 0.14, roofTone, 0, h + 0.1, rz);
+  }
+  batch.box(w + 0.12, 0.42, d + 0.12, accent, 0, h - 0.55, 0); // faixa de assinatura
+  // Porta com moldura e degrau.
+  batch.box(1.5, 2.5, 0.14, 0xf5f0e1, 0, 1.25, front + 0.05);
+  batch.box(1.2, 2.25, 0.16, 0x2c3e50, 0, 1.13, front + 0.08);
+  batch.box(1.9, 0.14, 0.7, 0xbcaaa4, 0, 0.07, front + 0.4);
+
+  // Placa de fachada com o nome (atlas compartilhado): lê de perto;
+  // de longe quem manda é a forma.
+  const sign = signTextureForText(factory.name);
+  const signHeight = 0.72;
+  const signMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(signHeight * sign.aspect, signHeight),
+    new THREE.MeshBasicMaterial({ map: sign.texture, transparent: true }),
+  );
+  signMesh.position.set(0, h - 0.55, front + 0.14);
+  group.add(signMesh);
+
+  const isCommerce = kind === "padaria" || kind === "mercado";
+  // Janelas: vitrine larga no comércio, janelas com moldura no resto.
+  if (isCommerce) {
+    for (const x of [-w / 4 - 0.4, w / 4 + 0.4]) {
+      batch.box(2.9, 2.0, 0.12, 0xf5f0e1, x, 1.35, front + 0.04);
+      const glass = glowBox(2.65, 1.75, 0.1, true, x, 1.35, front + 0.08);
+      group.add(glass);
+      batch.box(0.09, 1.75, 0.12, 0xf5f0e1, x, 1.35, front + 0.1);
+      batch.box(2.65, 0.09, 0.12, 0xf5f0e1, x, 1.35, front + 0.1);
+    }
+  } else {
+    for (const x of [-w / 4, w / 4]) {
+      batch.box(1.1, 0.95, 0.1, 0xf5f0e1, x, h * 0.58, front + 0.04);
+      group.add(glowBox(0.9, 0.75, 0.1, detail.litSideWindows[x < 0 ? 0 : 1], x, h * 0.58, front + 0.07));
+      batch.box(1.2, 0.09, 0.18, 0xd7ccc8, x, h * 0.58 - 0.52, front + 0.08);
+    }
   }
   for (const sideX of [-w / 2 - 0.05, w / 2 + 0.05]) {
     group.add(glowBox(0.1, 0.6, 0.85, detail.litSideWindows[sideX < 0 ? 0 : 1], sideX, h * 0.55, 0));
   }
-  if (detail.hasRoofVent) {
-    group.add(box(0.7, 0.5, 0.7, 0x90a4ae, w / 4, h + 0.45, d / 4));
+
+  // Toldo listrado (padaria) / longo (mercado) sobre a vitrine.
+  const awning = (width: number, y: number, striped: boolean) => {
+    const segments = striped ? 9 : 1;
+    for (let i = 0; i < segments; i += 1) {
+      const segW = width / segments;
+      const x = -width / 2 + segW * (i + 0.5);
+      batch.box(segW + 0.02, 0.08, 1.5, striped && i % 2 ? 0xf5f0e1 : accent,
+        x, y, front + 0.72, { x: 0.38 });
+    }
+    batch.box(width, 0.34, 0.06, accent, 0, y - 0.34, front + 1.38);
+  };
+
+  switch (kind) {
+    case "padaria": {
+      awning(Math.min(w * 0.86, 11), 2.85, true);
+      // Placa-pão redonda pendurada + pão dourado na fachada.
+      batch.cylinder(0.55, 0.55, 0.1, 0xf5f0e1, w / 2 - 0.8, 3.3, front + 0.55, { x: Math.PI / 2 });
+      batch.sphere(0.34, 0xd9a05b, w / 2 - 0.8, 3.3, front + 0.62, { x: 1.25, y: 0.72, z: 0.5 });
+      // Chaminé do forno atrás, com fumacinha parada (leitura, não efeito).
+      batch.cylinder(0.34, 0.42, 2.6, 0xa1887f, -w / 4, h + 1.3, -d / 4);
+      batch.cylinder(0.44, 0.44, 0.22, 0x6d4c41, -w / 4, h + 2.65, -d / 4);
+      // Caixas de pão na doca.
+      for (const [cx, cy] of [[-2.2, 0.32], [-1.55, 0.32], [-1.9, 0.85]] as const) {
+        batch.box(0.6, 0.45, 0.55, 0xc9a06a, cx, cy, front + 1.15);
+        batch.sphere(0.2, 0xe3b877, cx, cy + 0.3, front + 1.15, { x: 1.3, y: 0.6, z: 0.9 });
+      }
+      break;
+    }
+    case "mercado": {
+      awning(Math.min(w * 0.9, 13), 2.95, false);
+      // Caixas de produção coloridas na frente.
+      const produce = [0xe53935, 0xfb8c00, 0x43a047, 0xfdd835];
+      produce.forEach((color, i) => {
+        const x = -3.3 + i * 2.2;
+        if (Math.abs(x) < 1.2) return;
+        batch.box(1.5, 0.5, 0.9, 0x8d6e63, x, 0.25, front + 1.5);
+        for (let j = 0; j < 4; j += 1) {
+          batch.sphere(0.21, color, x - 0.45 + (j % 2) * 0.9, 0.62, front + 1.3 + Math.floor(j / 2) * 0.42);
+        }
+      });
+      break;
+    }
+    case "posto":
+    case "hospital": {
+      // Cruz vermelha grande na fachada + marquise da entrada.
+      batch.box(1.7, 1.7, 0.12, 0xffffff, -w / 4, h - 1.7, front + 0.08);
+      batch.box(0.45, 1.25, 0.16, accent, -w / 4, h - 1.7, front + 0.12);
+      batch.box(1.25, 0.45, 0.16, accent, -w / 4, h - 1.7, front + 0.12);
+      batch.box(3.4, 0.12, 1.5, 0xf5f5f5, 0, 2.75, front + 0.75, { x: 0.16 });
+      batch.box(3.4, 0.3, 0.08, accent, 0, 2.58, front + 1.42);
+      for (const x of [-1.5, 1.5]) batch.cylinder(0.06, 0.06, 2.6, 0x90a4ae, x, 1.3, front + 1.35);
+      break;
+    }
+    case "usina": {
+      // Chaminé alta listrada com fumaça, transformadores e torres.
+      const chimneyX = -w / 4;
+      for (let i = 0; i < 5; i += 1) {
+        batch.cylinder(0.62 - i * 0.05, 0.68 - i * 0.05, 1.7,
+          i % 2 ? 0xf5f5f5 : 0xc62828, chimneyX, h + 0.85 + i * 1.7, -d / 4);
+      }
+      const smokeMaterial = new THREE.MeshStandardMaterial({
+        color: 0xcfd8dc, transparent: true, opacity: 0.4, roughness: 1,
+      });
+      for (let i = 0; i < 3; i += 1) {
+        const puff = new THREE.Mesh(new THREE.SphereGeometry(0.55 + i * 0.28, 10, 8), smokeMaterial);
+        puff.position.set(chimneyX + i * 0.55, h + 9.1 + i * 0.75, -d / 4);
+        puff.userData.viewLayer = "detalhe";
+        group.add(puff);
+      }
+      for (const x of [w / 4 - 1.2, w / 4 + 1.2]) {
+        batch.box(1.7, 1.5, 1.3, 0x546e7a, x, 0.75, front + 1.6);
+        for (let f = 0; f < 4; f += 1) {
+          batch.box(0.1, 1.2, 1.36, 0x37474f, x - 0.6 + f * 0.4, 0.75, front + 1.6);
+        }
+      }
+      // Torres de transmissão com travessa e fios até o prédio.
+      for (const tx of [-w / 2 + 1.4, w / 2 - 1.4]) {
+        batch.cylinder(0.09, 0.14, 5.6, 0x455a64, tx, 2.8, front + 2.6);
+        batch.box(2.2, 0.14, 0.14, 0x455a64, tx, 5.2, front + 2.6);
+        batch.box(1.6, 0.12, 0.12, 0x455a64, tx, 4.55, front + 2.6);
+      }
+      batch.box(w - 2.8, 0.045, 0.045, 0x263238, 0, 5.05, front + 2.6, { z: 0.012 });
+      // Placa-raio amarela.
+      batch.box(0.9, 0.9, 0.1, 0xf9a825, w / 4, h - 1.6, front + 0.08, { z: Math.PI / 4 });
+      break;
+    }
+    case "oficina": {
+      // Porta de enrolar com ripas, pilha de pneus, tambores, engrenagem.
+      const doorX = -w / 4;
+      batch.box(3.2, 2.9, 0.14, 0x90a4ae, doorX, 1.45, front + 0.06);
+      for (let i = 0; i < 6; i += 1) {
+        batch.box(3.2, 0.09, 0.18, 0x607d8b, doorX, 0.35 + i * 0.46, front + 0.08);
+      }
+      for (let i = 0; i < 3; i += 1) {
+        batch.add(new THREE.TorusGeometry(0.42, 0.17, 8, 16), 0x263238,
+          w / 4 + 1.6, 0.2 + i * 0.36, front + 1.3, { x: Math.PI / 2 });
+      }
+      for (const [bx, color] of [[w / 4 - 0.6, 0x1565c0], [w / 4 + 0.35, 0xc62828]] as const) {
+        batch.cylinder(0.32, 0.32, 0.9, color, bx, 0.45, front + 1.25);
+      }
+      const gearX = w / 4;
+      batch.cylinder(0.62, 0.62, 0.14, 0xf9a825, gearX, h - 1.55, front + 0.12, { x: Math.PI / 2 });
+      for (let i = 0; i < 8; i += 1) {
+        const a = (i / 8) * Math.PI * 2;
+        batch.box(0.24, 0.34, 0.14, 0xf9a825,
+          gearX + Math.cos(a) * 0.68, h - 1.55 + Math.sin(a) * 0.68, front + 0.12, { z: a });
+      }
+      batch.cylinder(0.26, 0.26, 0.18, 0x37474f, gearX, h - 1.55, front + 0.14, { x: Math.PI / 2 });
+      break;
+    }
+    case "prefeitura":
+    case "faculdade": {
+      // Colunas + frontão: prédio público lê de longe.
+      for (const x of [-2.4, -0.8, 0.8, 2.4]) {
+        batch.cylinder(0.22, 0.26, h - 1.1, 0xf5f0e1, x, (h - 1.1) / 2 + 0.3, front + 0.85);
+      }
+      batch.box(6.4, 0.4, 1.3, 0xf5f0e1, 0, h - 0.95, front + 0.85);
+      batch.add(new THREE.ConeGeometry(3.4, 1.1, 4), accent, 0, h - 0.2, front + 0.85,
+        { y: Math.PI / 4 }, { x: 1, y: 1, z: 0.42 });
+      if (kind === "prefeitura") {
+        batch.cylinder(0.05, 0.06, 3.4, 0x90a4ae, w / 2 - 1.2, 1.7, front + 2.2);
+        batch.box(1.15, 0.65, 0.05, 0x2e7d32, w / 2 - 0.6, 3.05, front + 2.2);
+      }
+      break;
+    }
+    case "templo": {
+      batch.box(1.7, 3.2, 1.7, wallColor, 0, h + 1.2, front - 0.6);
+      batch.add(new THREE.ConeGeometry(1.45, 2.2, 4), accent, 0, h + 3.9, front - 0.6, { y: Math.PI / 4 });
+      batch.box(0.14, 0.85, 0.14, 0xf5f0e1, 0, h + 5.3, front - 0.6);
+      batch.box(0.55, 0.14, 0.14, 0xf5f0e1, 0, h + 5.42, front - 0.6);
+      // Janela em arco (retângulo + semicírculo).
+      batch.box(0.95, 1.7, 0.12, 0x8e6cc8, -w / 4, 2.2, front + 0.07);
+      batch.cylinder(0.48, 0.48, 0.12, 0x8e6cc8, -w / 4, 3.05, front + 0.07, { x: Math.PI / 2 });
+      break;
+    }
+    case "delegacia": {
+      batch.box(w + 0.14, 0.85, d + 0.14, accent, 0, 1.15, 0);
+      // Escudo na fachada.
+      batch.box(1.0, 1.15, 0.14, 0xf9a825, -w / 4, h - 1.6, front + 0.1);
+      batch.add(new THREE.ConeGeometry(0.52, 0.7, 4), 0xf9a825, -w / 4, h - 2.5, front + 0.1,
+        { x: Math.PI, y: Math.PI / 4 }, { x: 1, y: 1, z: 0.3 });
+      break;
+    }
+    case "bombeiros": {
+      batch.box(4.4, 3.1, 0.16, accent, -w / 5, 1.55, front + 0.07);
+      for (let i = 0; i < 4; i += 1) {
+        batch.box(4.4, 0.1, 0.2, 0x8e1414, -w / 5, 0.5 + i * 0.72, front + 0.09);
+      }
+      batch.box(1.5, 2.6, 1.5, wallColor, w / 2 - 1.1, h + 0.9, front - 0.7);
+      batch.add(new THREE.ConeGeometry(1.3, 1.6, 4), accent, w / 2 - 1.1, h + 3.0, front - 0.7, { y: Math.PI / 4 });
+      break;
+    }
+    default:
+      break;
   }
-  // Doca de carga no lado da porta: plataforma, caixas e barril.
-  group.add(box(Math.min(w * 0.6, 6), 0.18, 0.95, 0x9e9e9e, 0, 0.09, front + 0.5));
-  const crateSpots = [[-1.15, 0.35], [1.2, 0.35], [-1.1, 0.75]] as const;
-  for (let i = 0; i < detail.crateCount; i += 1) {
-    const [cx, cy] = crateSpots[i % crateSpots.length];
-    group.add(box(0.55, 0.5, 0.55, i % 2 ? 0xa1887f : 0x8d6e63, cx, 0.18 + cy * 0.5, front + 0.5));
+
+  if (detail.hasRoofVent && kind !== "usina") {
+    batch.box(0.7, 0.5, 0.7, 0x90a4ae, w / 4, h + 0.55, d / 4);
   }
-  if (detail.hasBarrel) {
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.62, 12), material(0x607d8b));
-    barrel.position.set(1.85, 0.31, front + 0.45);
-    barrel.castShadow = true;
-    group.add(barrel);
+  if (buildingDetail.hasWaterTank && kind !== "usina") {
+    batch.cylinder(0.55, 0.55, 0.9, 0x5d4037, -w / 4, h + 0.8, -d / 4);
+    batch.cylinder(0.62, 0.62, 0.16, 0x4e342e, -w / 4, h + 1.3, -d / 4);
   }
-  // RF-31 (v0.32.0): portaria na entrada — guarita ao lado da porta, com
-  // janela (acesa à noite quando windowLit), telhado e cancela. A posição
-  // vem do layout (mundo) e é convertida para o referencial local do grupo.
+  if (buildingDetail.hasAntenna) {
+    batch.cylinder(0.035, 0.05, 1.7, 0x37474f, w / 4, h + 0.85, -d / 4);
+    batch.box(0.7, 0.05, 0.05, 0x37474f, w / 4, h + 1.45, -d / 4);
+  }
+  // Doca/caixas genéricas só onde fazem sentido (indústria/comércio).
+  if (kind === "oficina" || kind === "usina" || isCommerce) {
+    batch.box(Math.min(w * 0.6, 6), 0.18, 0.95, 0x9e9e9e, 0, 0.09, front + 0.5);
+  }
+  group.add(batch.build());
+
+  // Portaria (guarita + cancela) na camada detalhe, como antes.
   const gatehouse = factoryGatehouseForId(factory.id);
   const gatePos = factoryGatehousePosition(factory);
   const gateLocal = toLocal(gatePos.x - factory.x, gatePos.z - factory.z, angle);
-  const booth = box(0.95, 1.15, 0.95, 0xe8dcc3, gateLocal.x, 0.58, gateLocal.z);
-  booth.userData.viewLayer = "detalhe";
-  group.add(booth);
-  const boothRoof = box(1.15, 0.12, 1.15, 0x6d4c41, gateLocal.x, 1.22, gateLocal.z);
-  boothRoof.userData.viewLayer = "detalhe";
-  group.add(boothRoof);
+  const gateBatch = new GeoBatch();
+  gateBatch.box(0.95, 1.15, 0.95, 0xe8dcc3, gateLocal.x, 0.58, gateLocal.z);
+  gateBatch.box(1.15, 0.12, 1.15, 0x6d4c41, gateLocal.x, 1.22, gateLocal.z);
+  if (gatehouse.hasBarrier) {
+    gateBatch.box(1.7, 0.08, 0.08, 0xe74c3c, gateLocal.x - gatehouse.side * 0.85, 0.95, gateLocal.z);
+    gateBatch.box(0.42, 0.09, 0.09, 0xf5f5f5, gateLocal.x - gatehouse.side * 1.45, 0.95, gateLocal.z);
+  }
+  const gateGroup = gateBatch.build({ layer: "detalhe" });
   const boothWindow = glowBox(0.6, 0.45, 0.06, gatehouse.windowLit, gateLocal.x, 0.65, gateLocal.z + 0.5);
   boothWindow.userData.viewLayer = "detalhe";
-  group.add(boothWindow);
-  if (gatehouse.hasBarrier) {
-    const arm = box(1.7, 0.08, 0.08, 0xe74c3c, gateLocal.x - gatehouse.side * 0.85, 0.95, gateLocal.z);
-    arm.userData.viewLayer = "detalhe";
-    group.add(arm);
-  }
-  const label = createLabel(factory.name, .82);
-  label.position.set(0, h + 1.1, 0);
+  gateGroup.add(boothWindow);
+  group.add(gateGroup);
+
+  const label = createLabel(factory.name, .82, "predio");
+  label.position.set(0, h + (kind === "usina" ? 3.4 : 1.25), 0);
   group.add(label);
-  // Fase E (§8.3.2): prédio com cara de prédio — placa com nome na fachada
-  // (forma + texto), caixa d'água e antena no telhado, por unidade.
-  const buildingDetail = buildingDetailForId(factory.id, factory.name);
-  const plate = box(Math.min(w * 0.6, 3.4), 0.45, 0.08, 0x37474f, 0, h - 0.5, front + 0.06);
-  plate.userData.viewLayer = "detalhe";
-  group.add(plate);
-  if (buildingDetail.hasWaterTank) {
-    const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.9, 12), material(0x5d4037));
-    tank.position.set(-w / 4, h + 0.65, -d / 4);
-    tank.castShadow = true;
-    tank.userData.viewLayer = "detalhe";
-    group.add(tank);
-  }
-  if (buildingDetail.hasAntenna) {
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 1.6, 6), material(0x37474f));
-    mast.position.set(w / 4, h + 0.8, -d / 4);
-    mast.userData.viewLayer = "detalhe";
-    group.add(mast);
-  }
   return group;
 }
 
@@ -642,6 +1406,18 @@ function createResourceSite(factory: FactoryLayout) {
     roof.rotation.y = Math.PI / 4;
     roof.castShadow = true;
     group.add(roof);
+    // Silo + cerca do campo + porta do celeiro (identidade da fazenda).
+    const farmBatch = new GeoBatch();
+    farmBatch.cylinder(1.15, 1.15, 5.2, 0xcfd8dc, -w / 2 + 9.5, 2.6, -d / 2 + 2.5);
+    farmBatch.add(new THREE.ConeGeometry(1.35, 1.1, 12), 0x90a4ae, -w / 2 + 9.5, 5.75, -d / 2 + 2.5);
+    farmBatch.box(2.2, 2.4, 0.14, 0x6b4423, -w / 2 + 4, 1.2, -d / 2 + 5.05);
+    farmBatch.box(2.2, 0.18, 0.18, 0xf5f0e1, -w / 2 + 4, 2.2, -d / 2 + 5.08);
+    for (let x = -w / 2 + 1; x < w / 2; x += 3.2) {
+      farmBatch.box(0.12, 0.85, 0.12, 0x8d6e63, x, 0.42, d / 2 - 0.6);
+    }
+    farmBatch.box(w - 2, 0.09, 0.07, 0x8d6e63, 0, 0.72, d / 2 - 0.6);
+    farmBatch.box(w - 2, 0.09, 0.07, 0x8d6e63, 0, 0.38, d / 2 - 0.6);
+    group.add(farmBatch.build());
   } else if (factory.id === "mata") {
     // Clareira com árvores espalhadas (determinístico por seed fixa).
     let seed = 7;
@@ -653,6 +1429,16 @@ function createResourceSite(factory: FactoryLayout) {
       group.add(tree);
     }
     group.add(box(3, 0.1, 3, 0xd7c7a5, 0, 0.05, 0));
+    // Pilha de troncos cortados + tocos (identidade da mata).
+    const logBatch = new GeoBatch();
+    for (const [lx, ly] of [[-0.5, 0.28], [0.1, 0.28], [0.7, 0.28], [-0.2, 0.75], [0.4, 0.75]] as const) {
+      logBatch.cylinder(0.27, 0.27, 3.4, 0x8d6e63, lx + 6, ly, d / 2 - 2.4, { z: Math.PI / 2 });
+    }
+    for (const [sx, sz] of [[-8, 3], [3, -4], [10, 2]] as const) {
+      logBatch.cylinder(0.42, 0.5, 0.45, 0xa1887f, sx, 0.22, sz);
+      logBatch.cylinder(0.4, 0.4, 0.06, 0xd7b98a, sx, 0.47, sz);
+    }
+    group.add(logBatch.build());
   } else {
     // Pedreira: rochas e um barracão.
     let seed = 13;
@@ -665,8 +1451,19 @@ function createResourceSite(factory: FactoryLayout) {
     }
     group.add(box(5, 2.6, 4, 0x9a9a9a, w / 2 - 5, 1.3, -d / 2 + 4));
     group.add(box(5.3, 0.2, 4.3, 0x5a5a5a, w / 2 - 5, 2.7, -d / 2 + 4));
+    // Rampa de trasbordo + faixas de alerta (identidade da pedreira).
+    const quarryBatch = new GeoBatch();
+    quarryBatch.box(9, 0.35, 2.2, 0x607d8b, -4, 2.2, -2, { z: 0.32 });
+    for (const lx of [-7.5, -4, -0.5]) {
+      quarryBatch.box(0.22, 2.6, 0.22, 0x455a64, lx, 1.3, -2.8);
+      quarryBatch.box(0.22, 2.6, 0.22, 0x455a64, lx, 1.3, -1.2);
+    }
+    for (let i = 0; i < 6; i += 1) {
+      quarryBatch.box(1.1, 0.5, 0.3, i % 2 ? 0x263238 : 0xf9a825, -9 + i * 1.15, 0.25, d / 2 - 1.2);
+    }
+    group.add(quarryBatch.build());
   }
-  const label = createLabel(factory.name, .82);
+  const label = createLabel(factory.name, .82, "predio");
   label.position.set(0, 4, 0);
   group.add(label);
   return group;
@@ -695,20 +1492,74 @@ function createHouse(
   const wallColor = detail.paintWorn
     ? new THREE.Color(detail.wallColor).lerp(new THREE.Color(0x9c9484), 0.45).getHex()
     : detail.wallColor;
-  const wall = box(width, height, depth, wallColor);
-  // v0.21.0: guarda material+cor-base para a conservação (applyHouseConditions).
-  houseWallMaterials.set(house.id, {
-    material: wall.material as THREE.MeshStandardMaterial,
-    baseColor: new THREE.Color(wallColor),
-  });
-  group.add(wall);
+  // Parede + telhado fundidos numa malha com cor por vértice (Fase L):
+  // o desgaste recolore os vértices (applyHouseConditions), sem
+  // material próprio por peça. Embasamento + beiral vão no lote abaixo.
   const roof = createRoof(kit.roofKind, width, depth, height, detail.roofColor);
-  group.add(roof);
+  roof.updateMatrixWorld(true);
+  const wearGeometries: THREE.BufferGeometry[] = [];
+  const wearRanges: HouseWearMesh["roof"] = [];
+  let wearOffset = 0;
+  const addWearPart = (
+    geometry: THREE.BufferGeometry, matrix: THREE.Matrix4, baseColor: THREE.Color,
+  ) => {
+    const cloned = geometry.clone();
+    cloned.applyMatrix4(matrix);
+    const flat = cloned.index ? cloned.toNonIndexed() : cloned;
+    const count = flat.getAttribute("position").count;
+    const colors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i += 1) {
+      colors[i * 3] = baseColor.r;
+      colors[i * 3 + 1] = baseColor.g;
+      colors[i * 3 + 2] = baseColor.b;
+    }
+    flat.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    wearGeometries.push(flat);
+    const range = { start: wearOffset, count, baseColor: baseColor.clone() };
+    wearOffset += count;
+    return range;
+  };
+  const wallRange = addWearPart(
+    new THREE.BoxGeometry(width, height, depth),
+    new THREE.Matrix4().makeTranslation(0, height / 2, 0),
+    new THREE.Color(wallColor),
+  );
+  roof.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    const mat = mesh.material as THREE.MeshStandardMaterial | undefined;
+    if (mesh.isMesh && mat && "color" in mat) {
+      // Matriz no referencial da casa (o grupo do telhado está em y=height).
+      const matrix = new THREE.Matrix4().makeTranslation(0, height, 0)
+        .multiply(new THREE.Matrix4().compose(mesh.position, mesh.quaternion, mesh.scale));
+      wearRanges.push(addWearPart(mesh.geometry, matrix, mat.color));
+    }
+  });
+  const wearMesh = new THREE.Mesh(
+    mergeColoredGeometries(wearGeometries),
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }),
+  );
+  wearMesh.castShadow = true;
+  wearMesh.receiveShadow = true;
+  wearMesh.userData.noMerge = true; // desgaste recolore: fora da fusão estática
+  group.add(wearMesh);
+  houseWearMeshes.set(house.id, {
+    mesh: wearMesh, wall: wallRange, roof: wearRanges, lastCondition: -1,
+  });
+  const houseBatch = new GeoBatch();
+  houseBatch.box(width + 0.35, 0.42, depth + 0.35, 0x9a9186, 0, 0.21, 0);
+  houseBatch.box(width + 0.55, 0.16, depth + 0.55, 0x5d5049, 0, height - 0.02, 0);
   if (detail.hasChimney) {
-    group.add(box(0.28, 0.75, 0.28, 0x90a4ae, width * 0.28, height + 0.55, 0.15));
+    group.add(box(0.28, 0.95, 0.28, 0x90a4ae, width * 0.28, height + 0.95, 0.15));
   }
   const frontZ = -depth / 2 - 0.03;
-  group.add(box(0.45, 0.85, 0.08, 0x6d4c41, 0, 0.43, frontZ));
+  // Porta maior e colorida por família + moldura clara (Fase K).
+  houseBatch.box(1.15, 2.15, 0.1, 0xf5f0e1, 0, 1.08, frontZ + 0.01);
+  houseBatch.box(0.95, 2.0, 0.12, detail.awningColor, 0, 1.0, frontZ - 0.01);
+  houseBatch.sphere(0.055, 0xf9a825, 0.32, 1.02, frontZ - 0.1);
+  // Caminho de pedras da porta até a calçada.
+  for (let i = 0; i < 4; i += 1) {
+    houseBatch.box(0.95, 0.07, 0.62, i % 2 ? 0xcabfa8 : 0xbfb096, 0, 0.035, frontZ - 0.75 - i * 0.78);
+  }
   // Caixa de correio com plaquinha de posse (v0.23.0): a cor muda com a
   // compra — verde casa própria, cinza alugada (applyHouseConditions).
   const plaqueMaterial = new THREE.MeshStandardMaterial({ color: 0x9e9e9e, roughness: 0.6 });
@@ -723,8 +1574,29 @@ function createHouse(
   group.add(mailBox);
   // Janelas da frente (a porta fica no lado -z, o mesmo de houseDoor).
   [-width / 4, width / 4].forEach((x, windowIndex) => {
-    group.add(glowBox(0.45, 0.5, 0.08, detail.litWindows[windowIndex], x, height * 0.55, frontZ));
+    houseBatch.box(1.05, 1.15, 0.09, 0xf5f0e1, x, height * 0.55, frontZ + 0.01);
+    group.add(glowBox(0.85, 0.95, 0.08, detail.litWindows[windowIndex], x, height * 0.55, frontZ - 0.02));
+    houseBatch.box(0.07, 0.95, 0.1, 0xf5f0e1, x, height * 0.55, frontZ - 0.03);
+    // Persianas na cor do toldo da família.
+    houseBatch.box(0.34, 1.05, 0.07, detail.awningColor, x - 0.72, height * 0.55, frontZ);
+    houseBatch.box(0.34, 1.05, 0.07, detail.awningColor, x + 0.72, height * 0.55, frontZ);
+    houseBatch.box(1.15, 0.09, 0.2, 0xd7ccc8, x, height * 0.55 - 0.62, frontZ - 0.04);
   });
+  // Manchas de umidade da fachada (opacidade pela condição, Fase K).
+  const stainMaterial = new THREE.MeshStandardMaterial({
+    color: 0x5d5049, transparent: true, opacity: 0, roughness: 1, depthWrite: false,
+  });
+  houseStainMaterials.set(house.id, stainMaterial);
+  for (const [sx, sy, sw, sh] of [
+    [-width * 0.32, 0.75, 1.5, 1.5], [width * 0.3, height - 0.65, 1.9, 1.1],
+    [width * 0.05, 0.45, 2.4, 0.8],
+  ] as const) {
+    const stain = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh), stainMaterial);
+    stain.position.set(sx, sy, frontZ - 0.045);
+    stain.rotation.y = Math.PI;
+    stain.renderOrder = 1;
+    group.add(stain);
+  }
   // RF-31 (v0.25.0): toldo inclinado sobre a janela da direita e caixa de
   // ar-condicionado com grade na parede lateral direita.
   if (detail.hasAwning) {
@@ -779,6 +1651,7 @@ function createHouse(
     tree.userData.viewLayer = "detalhe";
     group.add(tree);
   }
+  group.add(houseBatch.build());
   // Andaime da reforma (v0.34.0): dois postes, tábua e plaquinha laranja na
   // frente da casa; nasce oculto e só aparece enquanto houver reforma.
   const scaffold = new THREE.Group();
@@ -844,7 +1717,6 @@ function createPlayground() {
   const rect = playgroundRect();
   const group = new THREE.Group();
   group.position.set(rect.x, 0, rect.z);
-  group.userData.viewLayer = "detalhe";
   const floor = box(rect.width, 0.05, rect.depth, 0xef9a9a, 0, 0.025, 0);
   floor.castShadow = false;
   group.add(floor);
@@ -1340,6 +2212,285 @@ function addIslandSurroundings(scene: THREE.Scene, grid: TerrainGrid) {
   }
 }
 
+
+/**
+ * Fusão estática da cidade (Fase L do PLANO-HUD §7.2.4, v2.0.0):
+ * instanciamento e materiais compartilhados de verdade.
+ *
+ * A cena nasce como sempre (peças nomeadas, camadas, identidade da
+ * Fase K) e, no fim da montagem, tudo que é estático e opaco vira
+ * malha fundida com cor por vértice: uma malha por (camada, chunk de
+ * 120 m, emite/recebe sombra, transparência). O visual é o mesmo —
+ * mesma geometria, mesma cor, mesma rugosidade — mas centenas de
+ * draw calls (árvores, postes, arbustos, cercas, barris, peças de
+ * casa e de prédio, detalhe fundido da K) viram dezenas, e o chunk
+ * permite frustum culling e LOD de detalhe por distância ao foco.
+ * Cabeças de poste e janelas acesas viram InstancedMesh (o material
+ * emissivo compartilhado continua ligando/desligando à noite).
+ *
+ * Fica fora da fusão, de propósito: o que se move ou muda de cor/
+ * opacidade em tempo de execução (copas do vento, barco, segunda
+ * cidade dormente, andaimes, marcadores, parede/telhado/mancha/
+ * plaquinha de casa pelo desgaste, poças do clima, rótulos e placas
+ * com textura). A vegetação do entorno funde por faixa de densidade
+ * (40/70/100% da qualidade), então `applyVegetationDensity` continua
+ * valendo sem reconstruir a cena.
+ */
+const STATIC_CHUNK_M = 120;
+const MERGE_EXCLUDED_LAYERS = new Set(["obras", "alertas", "escassez", "demanda-moradia"]);
+
+function mergeColoredGeometries(geometries: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  let vertexCount = 0;
+  const parts = geometries.map((geometry) => {
+    const flat = geometry.index ? geometry.toNonIndexed() : geometry;
+    vertexCount += flat.getAttribute("position").count;
+    return flat;
+  });
+  const position = new Float32Array(vertexCount * 3);
+  const normal = new Float32Array(vertexCount * 3);
+  const uv = new Float32Array(vertexCount * 2);
+  const color = new Float32Array(vertexCount * 3);
+  let offset = 0;
+  for (const part of parts) {
+    const count = part.getAttribute("position").count;
+    position.set(part.getAttribute("position").array as Float32Array, offset * 3);
+    normal.set(part.getAttribute("normal").array as Float32Array, offset * 3);
+    const partUv = part.getAttribute("uv");
+    if (partUv) uv.set(partUv.array as Float32Array, offset * 2);
+    const partColor = part.getAttribute("color");
+    if (partColor) color.set(partColor.array as Float32Array, offset * 3);
+    offset += count;
+  }
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute("position", new THREE.BufferAttribute(position, 3));
+  merged.setAttribute("normal", new THREE.BufferAttribute(normal, 3));
+  merged.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  merged.setAttribute("color", new THREE.BufferAttribute(color, 3));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+interface StaticBucket {
+  geometries: THREE.BufferGeometry[];
+  layer?: string;
+  castShadow: boolean;
+  receiveShadow: boolean;
+  transparent: boolean;
+  opacity: number;
+  roughness: number;
+  metalness: number;
+  depthWrite: boolean;
+  renderOrder: number;
+  chunkX: number;
+  chunkZ: number;
+  vegetationTier?: number;
+}
+
+export function mergeStaticCity(scene: THREE.Scene): void {
+  scene.updateMatrixWorld(true);
+  const excludedMaterials = new Set<THREE.Material>([
+    ...houseStainMaterials.values(),
+    ...housePlaqueMaterials.values(),
+  ]);
+  if (puddleMaterialRef) excludedMaterials.add(puddleMaterialRef);
+  const scaffoldRoots = new Set<THREE.Object3D>(houseScaffoldGroups.values());
+  const buckets = new Map<string, StaticBucket>();
+  const instanced = new Map<string, {
+    kind: "lamp" | "lit"; layer?: string; castShadow: boolean;
+    matrices: THREE.Matrix4[];
+  }>();
+  const removable: THREE.Object3D[] = [];
+  // Índice do pé de vegetação (para a faixa de densidade) antes de fundir.
+  const vegetationIndex = new Map<THREE.Object3D, number>();
+  if (vegetationGroup) {
+    vegetationGroup.children.forEach((child, index) => {
+      if (child.userData.vegetationTier === undefined) vegetationIndex.set(child, index);
+    });
+  }
+  const vegetationTotal = Math.max(1, vegetationIndex.size);
+
+  const visit = (
+    object: THREE.Object3D,
+    layer: string | undefined,
+    excluded: boolean,
+    vegetationTier: number | undefined,
+  ) => {
+    const ownLayer = (object.userData.viewLayer as string | undefined) ?? layer;
+    const ownExcluded = excluded
+      || object.name === "segunda-cidade"
+      || object.name === "barco-comercio"
+      || scaffoldRoots.has(object)
+      || object.userData.noMerge === true;
+    let tier = vegetationTier;
+    if (object.parent === vegetationGroup && vegetationIndex.has(object)) {
+      const fraction = vegetationIndex.get(object)! / vegetationTotal;
+      tier = fraction < 0.4 ? 0 : fraction < 0.7 ? 1 : 2;
+    }
+    const mesh = object as THREE.Mesh;
+    if (mesh.isMesh && !ownExcluded && !object.userData.staticMerged) {
+      const mat = mesh.material as THREE.Material;
+      const inVegetation = tier !== undefined;
+      if ((mat === lampLightMaterial || mat === litWindowMaterial)
+        && !(ownLayer && MERGE_EXCLUDED_LAYERS.has(ownLayer))) {
+        const kind = mat === lampLightMaterial ? "lamp" : "lit";
+        const key = `${kind}|${ownLayer ?? ""}|${mesh.castShadow ? 1 : 0}`;
+        let entry = instanced.get(key);
+        if (!entry) {
+          entry = { kind, layer: ownLayer, castShadow: mesh.castShadow, matrices: [] };
+          instanced.set(key, entry);
+        }
+        // Matriz da instância: mundo × tamanho da peça (geometria unitária).
+        mesh.geometry.computeBoundingBox();
+        const size = new THREE.Vector3();
+        mesh.geometry.boundingBox!.getSize(size);
+        const matrix = mesh.matrixWorld.clone()
+          .multiply(new THREE.Matrix4().makeScale(
+            kind === "lamp" ? size.x / 2 : size.x,
+            kind === "lamp" ? size.y / 2 : size.y,
+            kind === "lamp" ? size.z / 2 : size.z,
+          ));
+        entry.matrices.push(matrix);
+        removable.push(object);
+      } else if (
+        mat instanceof THREE.MeshStandardMaterial
+        && !Array.isArray(mesh.material)
+        && !mat.map
+        && mat.emissive.getHex() === 0
+        && !excludedMaterials.has(mat)
+        && !(ownLayer && MERGE_EXCLUDED_LAYERS.has(ownLayer))
+        && !(object.userData.canopy && !inVegetation)
+        && mesh.geometry.getAttribute("position")
+        && mesh.geometry.getAttribute("normal")
+      ) {
+        mesh.geometry.computeBoundingBox();
+        const center = new THREE.Vector3();
+        mesh.geometry.boundingBox!.getCenter(center).applyMatrix4(mesh.matrixWorld);
+        const size = new THREE.Vector3();
+        mesh.geometry.boundingBox!.getSize(size);
+        const worldScale = new THREE.Vector3();
+        mesh.matrixWorld.decompose(new THREE.Vector3(), new THREE.Quaternion(), worldScale);
+        const big = Math.max(size.x * Math.abs(worldScale.x), size.z * Math.abs(worldScale.z))
+          > STATIC_CHUNK_M * 1.5;
+        const chunkX = big ? 0 : Math.floor(center.x / STATIC_CHUNK_M);
+        const chunkZ = big ? 0 : Math.floor(center.z / STATIC_CHUNK_M);
+        const transparent = mat.transparent && mat.opacity < 1;
+        const key = [
+          ownLayer ?? "", big ? "big" : `${chunkX},${chunkZ}`,
+          mesh.castShadow ? 1 : 0, mesh.receiveShadow ? 1 : 0,
+          transparent ? `t${mat.opacity.toFixed(3)}` : "opaco",
+          mat.roughness.toFixed(3), mat.metalness.toFixed(3),
+          mat.depthWrite ? 1 : 0, mesh.renderOrder,
+          tier === undefined ? "" : `veg${tier}`,
+        ].join("|");
+        let bucket = buckets.get(key);
+        if (!bucket) {
+          bucket = {
+            geometries: [], layer: ownLayer,
+            castShadow: mesh.castShadow, receiveShadow: mesh.receiveShadow,
+            transparent, opacity: transparent ? mat.opacity : 1,
+            roughness: mat.roughness, metalness: mat.metalness,
+            depthWrite: mat.depthWrite, renderOrder: mesh.renderOrder,
+            chunkX, chunkZ, vegetationTier: tier,
+          };
+          buckets.set(key, bucket);
+        }
+        const geometry = mesh.geometry.clone();
+        geometry.applyMatrix4(mesh.matrixWorld);
+        const count = geometry.getAttribute("position").count;
+        const colors = new Float32Array(count * 3);
+        for (let i = 0; i < count; i += 1) {
+          colors[i * 3] = mat.color.r;
+          colors[i * 3 + 1] = mat.color.g;
+          colors[i * 3 + 2] = mat.color.b;
+        }
+        geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+        bucket.geometries.push(geometry);
+        removable.push(object);
+      }
+    }
+    for (const child of [...object.children]) {
+      visit(child, ownLayer, ownExcluded, tier);
+    }
+  };
+  visit(scene, undefined, false, undefined);
+  for (const object of removable) object.parent?.remove(object);
+
+  const vegetationTiers = new Map<number, THREE.Group>();
+  const tierGroupFor = (tier: number) => {
+    let group = vegetationTiers.get(tier);
+    if (!group) {
+      group = new THREE.Group();
+      group.name = `vegetacao-faixa-${tier}`;
+      group.userData.vegetationTier = tier;
+      vegetationTiers.set(tier, group);
+      vegetationGroup?.add(group);
+    }
+    return group;
+  };
+  for (const bucket of buckets.values()) {
+    const mesh = new THREE.Mesh(
+      mergeColoredGeometries(bucket.geometries),
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: bucket.roughness,
+        metalness: bucket.metalness,
+        transparent: bucket.transparent,
+        opacity: bucket.opacity,
+        depthWrite: bucket.depthWrite,
+      }),
+    );
+    mesh.castShadow = bucket.castShadow;
+    mesh.receiveShadow = bucket.receiveShadow;
+    mesh.renderOrder = bucket.renderOrder;
+    mesh.userData.staticMerged = true;
+    if (bucket.layer) mesh.userData.viewLayer = bucket.layer;
+    mesh.userData.chunkCenter = {
+      x: (bucket.chunkX + 0.5) * STATIC_CHUNK_M,
+      z: (bucket.chunkZ + 0.5) * STATIC_CHUNK_M,
+    };
+    mesh.name = `fundido-${bucket.layer ?? "base"}-${bucket.chunkX}-${bucket.chunkZ}`;
+    if (bucket.vegetationTier !== undefined && vegetationGroup) {
+      tierGroupFor(bucket.vegetationTier).add(mesh);
+    } else {
+      scene.add(mesh);
+    }
+  }
+  for (const entry of instanced.values()) {
+    const geometry = entry.kind === "lamp"
+      ? new THREE.SphereGeometry(1, 10, 8)
+      : new THREE.BoxGeometry(1, 1, 1);
+    const mesh = new THREE.InstancedMesh(
+      geometry,
+      entry.kind === "lamp" ? lampLightMaterial : litWindowMaterial,
+      entry.matrices.length,
+    );
+    entry.matrices.forEach((matrix, index) => mesh.setMatrixAt(index, matrix));
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.castShadow = entry.castShadow;
+    mesh.receiveShadow = true;
+    mesh.userData.staticMerged = true;
+    if (entry.layer) mesh.userData.viewLayer = entry.layer;
+    mesh.name = entry.kind === "lamp" ? "postes-instanciados" : "janelas-acesas-instanciadas";
+    scene.add(mesh);
+  }
+  // Detalhe que ficou fora da fusão (copas do vento, andaimes) não pode
+  // compartilhar material do cache com o resto da cidade: o fade do
+  // detalhe mexeria na opacidade de tudo que tem a mesma cor.
+  scene.traverse((object) => {
+    if (object.userData.viewLayer !== "detalhe" || object.userData.staticMerged) return;
+    object.traverse((child) => {
+      const childMesh = child as THREE.Mesh;
+      if (!childMesh.isMesh || child.userData.staticMerged) return;
+      const mat = childMesh.material as THREE.Material;
+      if (mat === litWindowMaterial || mat === lampLightMaterial) return;
+      if (child.userData.fadeMaterialOwn) return;
+      childMesh.material = mat.clone();
+      child.userData.fadeMaterialOwn = true;
+    });
+  });
+  refreshDetailFadeCache(scene);
+}
+
 export function createCity(procedural?: ProceduralWorld, seed?: number) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x9fd8ef);
@@ -1352,41 +2503,92 @@ export function createCity(procedural?: ProceduralWorld, seed?: number) {
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   scene.add(sun);
+  scene.add(sun.target);
 
   // RF-32 (v0.41.0): a grade do terreno é gerada uma vez aqui e reusada pela
   // camada de preço da terra, sem regerar a ilha.
   const terrainGrid = seed !== undefined ? generateTerrain(seed) : undefined;
   if (terrainGrid) addIslandSurroundings(scene, terrainGrid);
-  scene.add(box(cityLayout.width, 0.25, cityLayout.depth, 0x77b255, 0, -0.13, 0));
-  // Grade de ruas (Fase A): 12 ruas nomeadas — pista de 7 m com calçadas
-  // de 2 m nas laterais e faixa central tracejada. As ruas norte-sul ficam
-  // 0,005 m acima das leste-oeste para não brigarem no cruzamento.
-  for (const street of streets) {
-    const isEW = street.axis === "x";
-    const length = isEW ? cityLayout.width : cityLayout.depth;
-    const roadY = isEW ? 0.03 : 0.035;
-    const road = box(isEW ? length : 7, 0.06, isEW ? 7 : length, 0x3d454d,
-      isEW ? 0 : street.at, roadY, isEW ? street.at : 0);
-    scene.add(road);
-    const sidewalkY = isEW ? 0.04 : 0.045;
-    for (const side of [-4.5, 4.5]) {
-      const sidewalk = box(isEW ? length : 2, 0.05, isEW ? 2 : length, 0xb0bec5,
-        isEW ? 0 : street.at + side, sidewalkY, isEW ? street.at + side : 0);
-      sidewalk.castShadow = false;
-      scene.add(sidewalk);
+  scene.add(box(cityLayout.width, 0.25, cityLayout.depth, 0x74a856, 0, -0.13, 0));
+  // Grade de ruas com leitura de mapa (Fase K, §6.1): pista de 7 m,
+  // calçadas de 2 m com juntas, meio-fio claro, linhas de borda, faixa
+  // central tracejada e o nome da rua pintado no chão (legível no
+  // nível bairro, sem gastar orçamento de rótulo flutuante). Tudo
+  // fundido em lotes por cor: antes cada tracejado era uma malha.
+  {
+    const roadBatch = new GeoBatch();
+    for (const street of streets) {
+      const isEW = street.axis === "x";
+      const length = isEW ? cityLayout.width : cityLayout.depth;
+      const roadY = isEW ? 0.03 : 0.038;
+      // Pista e calçadas.
+      roadBatch.box(isEW ? length : 7, 0.06, isEW ? 7 : length, 0x3a424b,
+        isEW ? 0 : street.at, roadY, isEW ? street.at : 0);
+      for (const side of [-4.5, 4.5]) {
+        roadBatch.box(isEW ? length : 2, 0.07, isEW ? 2 : length, 0xb9c4c9,
+          isEW ? 0 : street.at + side, roadY + 0.015, isEW ? street.at + side : 0);
+        // Meio-fio: filete claro e alto entre pista e calçada.
+        const curbAt = side > 0 ? 3.62 : -3.62;
+        roadBatch.box(isEW ? length : 0.28, 0.13, isEW ? 0.28 : length, 0xdfe6ea,
+          isEW ? 0 : street.at + curbAt, roadY + 0.04, isEW ? street.at + curbAt : 0);
+        // Linha de borda da pista.
+        const edgeAt = side > 0 ? 3.18 : -3.18;
+        roadBatch.box(isEW ? length : 0.13, 0.075, isEW ? 0.13 : length, 0xe8e4d8,
+          isEW ? 0 : street.at + edgeAt, roadY + 0.012, isEW ? street.at + edgeAt : 0);
+      }
+      // Faixa central tracejada.
+      const dashCount = Math.floor((length - 10) / 12);
+      for (let i = 0; i < dashCount; i += 1) {
+        const along = -length / 2 + 8 + i * 12;
+        roadBatch.box(isEW ? 4.6 : 0.15, 0.075, isEW ? 0.15 : 4.6, 0xf2ead2,
+          isEW ? along : street.at, roadY + 0.014, isEW ? street.at : along);
+      }
+      // Juntas da calçada a cada 8 m (textura de mapa, sem custo de draw).
+      for (let along = -length / 2 + 4; along < length / 2 - 2; along += 8) {
+        for (const side of [-4.5, 4.5]) {
+          roadBatch.box(isEW ? 0.09 : 2, 0.078, isEW ? 2 : 0.09, 0x93a3ab,
+            isEW ? along : street.at + side, roadY + 0.016, isEW ? street.at + side : along);
+        }
+      }
     }
-    // Faixa central tracejada ao longo da rua.
-    const dashCount = Math.floor((length - 10) / 12);
-    for (let i = 0; i < dashCount; i += 1) {
-      const along = -length / 2 + 8 + i * 12;
-      scene.add(box(isEW ? 5 : 0.14, 0.08, isEW ? 0.14 : 5, 0xffffff,
-        isEW ? along : street.at, 0.08, isEW ? street.at : along));
+    const roadsGroup = roadBatch.build({ castShadow: false });
+    scene.add(roadsGroup);
+
+    // Nome da rua no chão: decalque de texto sobre a pista, perto do
+    // centro, orientado ao longo da via.
+    for (const street of streets) {
+      const isEW = street.axis === "x";
+      const canvas = document.createElement("canvas");
+      canvas.width = 1024;
+      canvas.height = 160;
+      const context = canvas.getContext("2d")!;
+      context.font = "800 104px Inter, system-ui, sans-serif";
+      const nameWidth = context.measureText(street.name.toUpperCase()).width;
+      if (nameWidth > 940) {
+        context.font = `800 ${Math.floor(104 * 940 / nameWidth)}px Inter, system-ui, sans-serif`;
+      }
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillStyle = "rgba(20,26,32,0.55)";
+      context.fillText(street.name.toUpperCase(), 514, 86);
+      context.fillStyle = "rgba(245,245,240,0.92)";
+      context.fillText(street.name.toUpperCase(), 512, 80);
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.anisotropy = 8;
+      const decal = new THREE.Mesh(
+        new THREE.PlaneGeometry(19, 3),
+        new THREE.MeshBasicMaterial({
+          map: texture, transparent: true, depthWrite: false,
+          polygonOffset: true, polygonOffsetFactor: -2,
+        }),
+      );
+      decal.rotation.x = -Math.PI / 2;
+      decal.rotation.z = isEW ? 0 : Math.PI / 2;
+      decal.position.set(isEW ? 63 : street.at, 0.085, isEW ? street.at : 63);
+      decal.renderOrder = 1;
+      scene.add(decal);
     }
-    // Nome da rua na ponta da via.
-    const nameLabel = createLabel(street.name, 0.8);
-    nameLabel.position.set(isEW ? -length / 2 + 12 : street.at, 1.2, isEW ? street.at : -length / 2 + 12);
-    nameLabel.userData.viewLayer = "detalhe";
-    scene.add(nameLabel);
   }
   for (const lamp of streetLampPositions()) {
     const lampGroup = createStreetLamp();
@@ -1429,13 +2631,14 @@ export function createCity(procedural?: ProceduralWorld, seed?: number) {
     scene.add(crosswalkGroup);
   }
   // Parquinho a leste da praça (o píer com barco foi adiado para depois da 1.4.0).
-  scene.add(createPlayground());
+  const playground = createPlayground();
+  playground.position.y = 0.15;
+  scene.add(playground);
   // RF-31 (v0.18.0): quadrazinha com piso, linhas de contorno, meio-campo e círculo central.
   {
     const court = sportsCourtRect();
     const courtGroup = new THREE.Group();
-    courtGroup.position.set(court.x, 0, court.z);
-    courtGroup.userData.viewLayer = "detalhe";
+    courtGroup.position.set(court.x, 0.15, court.z);
     const floor = box(court.width, 0.05, court.depth, 0x2e7d6b, 0, 0.025, 0);
     floor.castShadow = false;
     courtGroup.add(floor);
@@ -1456,85 +2659,192 @@ export function createCity(procedural?: ProceduralWorld, seed?: number) {
     scene.add(courtGroup);
   }
 
-  // Praça onde moradores relaxam e socializam: laje retangular de 40×30 m
-  // com fonte circular de 6 m no centro (o obstáculo do caminho).
-  const plaza = box(cityLayout.plaza.w, 0.12, cityLayout.plaza.d, 0xd7c7a5, cityLayout.plaza.x, 0.06, cityLayout.plaza.z);
-  plaza.receiveShadow = true;
-  scene.add(plaza);
-  // Caminhos internos da praça (Fase B): cruz de passeio de 2 m ligando as
-  // quatro bordas — é por onde se anda dentro da praça.
-  for (const path of plazaPaths()) {
-    const walk = box(path.w, 0.05, path.d, 0xcbbf9f, path.x, 0.09, path.z);
-    walk.castShadow = false;
-    scene.add(walk);
-  }
-  const fountain = new THREE.Mesh(new THREE.CylinderGeometry(3, 3.2, 0.55, 24), material(0x4fc3f7));
-  fountain.position.set(cityLayout.plaza.x, 0.34, cityLayout.plaza.z);
-  fountain.castShadow = true;
-  scene.add(fountain);
-  const plazaLabel = createLabel("Praça", .62);
-  plazaLabel.position.set(cityLayout.plaza.x, 1.55, cityLayout.plaza.z);
-  scene.add(plazaLabel);
-  // RF-31 (v0.14.0): bancos olhando para a fonte, arbustos e postes da praça.
-  for (const benchPos of plazaBenchPositions()) {
-    const bench = createBench();
-    bench.position.set(benchPos.x, 0.12, benchPos.z);
-    bench.rotation.y = Math.atan2(cityLayout.plaza.x - benchPos.x, cityLayout.plaza.z - benchPos.z);
-    bench.userData.viewLayer = "detalhe";
-    scene.add(bench);
-  }
-  for (const angle of [0.15, 1.7, 3.3, 4.9]) {
-    const bush = createBush(0.3, 0x2e7d32);
-    bush.position.set(
-      cityLayout.plaza.x + Math.cos(angle) * 5,
-      0.26,
-      cityLayout.plaza.z + Math.sin(angle) * 5,
-    );
-    bush.userData.viewLayer = "detalhe";
-    scene.add(bush);
-  }
-  for (const [dx, dz] of [[-17, -12], [17, 12]] as const) {
-    const lampGroup = createStreetLamp();
-    lampGroup.position.set(cityLayout.plaza.x + dx, 0, cityLayout.plaza.z + dz);
-    lampGroup.userData.viewLayer = "detalhe";
-    scene.add(lampGroup);
+  // Praça como lugar desenhado (Fase K, §6.1): piso em xadrez de pedra,
+  // moldura, caminhos em cruz com borda, anel em volta da fonte, fonte
+  // com bacia/pedestal/jato, árvores com canteiro e sombra, bancos,
+  // canteiros de flores e postes nos cantos. Quadra (oeste) e
+  // parquinho (leste) continuam nos lugares de sempre, agora visíveis
+  // também no bairro — são parte da identidade da praça.
+  {
+    const px = cityLayout.plaza.x;
+    const pz = cityLayout.plaza.z;
+    const plazaBatch = new GeoBatch();
+    // Moldura e xadrez de pedra (tons alternados, fundidos).
+    plazaBatch.box(cityLayout.plaza.w + 1.2, 0.14, cityLayout.plaza.d + 1.2, 0xa89a80, px, 0.05, pz);
+    const tile = 5;
+    for (let ix = 0; ix < cityLayout.plaza.w / tile; ix += 1) {
+      for (let iz = 0; iz < cityLayout.plaza.d / tile; iz += 1) {
+        plazaBatch.box(tile - 0.12, 0.13, tile - 0.12,
+          (ix + iz) % 2 ? 0xdcc9a3 : 0xd2bd94,
+          px - cityLayout.plaza.w / 2 + tile * (ix + 0.5), 0.065,
+          pz - cityLayout.plaza.d / 2 + tile * (iz + 0.5));
+      }
+    }
+    // Caminhos em cruz com borda escura.
+    for (const path of plazaPaths()) {
+      plazaBatch.box(path.w + 0.5, 0.15, path.d + 0.5, 0x9c8b6d, path.x, 0.075, path.z);
+      plazaBatch.box(path.w, 0.17, path.d, 0xe6d7b8, path.x, 0.085, path.z);
+    }
+    // Anel de pedra em volta da fonte.
+    plazaBatch.cylinder(4.6, 4.6, 0.16, 0xb8a888, px, 0.08, pz, {}, 28);
+    plazaBatch.cylinder(4.15, 4.15, 0.18, 0xdcc9a3, px, 0.09, pz, {}, 28);
+    // Canteiros de flores nos quadrantes (fora de quadra/parquinho).
+    for (const [dx, dz] of [[-8, -11], [8, -11], [-8, 11], [8, 11]] as const) {
+      plazaBatch.box(5.4, 0.28, 1.7, 0x8d6e63, px + dx, 0.14, pz + dz);
+      plazaBatch.box(5.1, 0.34, 1.4, 0x558b2f, px + dx, 0.17, pz + dz);
+      const flowerColors = [0xef5350, 0xfdd835, 0xab47bc, 0xff7043];
+      for (let i = 0; i < 7; i += 1) {
+        plazaBatch.sphere(0.17, flowerColors[i % flowerColors.length],
+          px + dx - 2.2 + i * 0.73, 0.42, pz + dz + (i % 2 ? 0.32 : -0.32));
+      }
+    }
+    scene.add(plazaBatch.build({ castShadow: false }));
+
+    // Fonte: bacia com borda, água, pedestal, taça e jato.
+    const fountainBatch = new GeoBatch();
+    fountainBatch.cylinder(3.25, 3.45, 0.62, 0xb0bec5, px, 0.31, pz, {}, 28);
+    fountainBatch.cylinder(3.0, 3.0, 0.14, 0x4fc3f7, px, 0.58, pz, {}, 28);
+    fountainBatch.cylinder(0.34, 0.5, 1.15, 0x90a4ae, px, 0.95, pz, {}, 14);
+    fountainBatch.cylinder(1.15, 0.55, 0.34, 0xb0bec5, px, 1.62, pz, {}, 20);
+    fountainBatch.cylinder(0.95, 0.95, 0.1, 0x81d4fa, px, 1.8, pz, {}, 20);
+    scene.add(fountainBatch.build());
+    const jetMaterial = new THREE.MeshStandardMaterial({
+      color: 0xb3e5fc, transparent: true, opacity: 0.55, roughness: 0.2,
+    });
+    const jet = new THREE.Mesh(new THREE.ConeGeometry(0.34, 1.5, 12), jetMaterial);
+    jet.position.set(px, 2.55, pz);
+    scene.add(jet);
+    const plazaLabel = createLabel("Praça Central", .62, "lugar");
+    plazaLabel.position.set(px, 3.9, pz);
+    scene.add(plazaLabel);
+
+    // Árvores da praça com canteiro circular (sombra desenhada).
+    for (const spot of plazaTreePositions()) {
+      const planter = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.05, 1.15, 0.3, 16), material(0xa89a80));
+      planter.position.set(spot.x, 0.15, spot.z);
+      planter.receiveShadow = true;
+      scene.add(planter);
+      const tree = createSpeciesTree(spot.species, 1.5);
+      tree.position.set(spot.x, 0.28, spot.z);
+      scene.add(tree);
+    }
+    // Bancos olhando para a fonte + dois sob as árvores dos cantos.
+    for (const benchPos of plazaBenchPositions()) {
+      const bench = createBench();
+      bench.position.set(benchPos.x, 0.14, benchPos.z);
+      bench.rotation.y = Math.atan2(px - benchPos.x, pz - benchPos.z);
+      scene.add(bench);
+    }
+    for (const [dx, dz] of [[-15.2, -10.2], [15.2, 10.2]] as const) {
+      const bench = createBench();
+      bench.position.set(px + dx, 0.14, pz + dz);
+      bench.rotation.y = Math.atan2(-dx, -dz);
+      scene.add(bench);
+    }
+    for (const angle of [0.15, 1.7, 3.3, 4.9]) {
+      const bush = createBush(0.34, 0x2e7d32);
+      bush.position.set(px + Math.cos(angle) * 5.4, 0.3, pz + Math.sin(angle) * 5.4);
+      scene.add(bush);
+    }
+    for (const [dx, dz] of [[-18.6, -13.6], [18.6, -13.6], [-18.6, 13.6], [18.6, 13.6]] as const) {
+      const lampGroup = createStreetLamp();
+      lampGroup.position.set(px + dx, 0, pz + dz);
+      scene.add(lampGroup);
+    }
   }
 
-  // Escola (v0.7.0): prédio de 1 sala no lote de 18×20 m, com pátio em
-  // frente, onde os estudantes ficam visíveis. A porta fica no lado +z
-  // (o lote é de frente para o sul, Rua da Praça Sul).
+  // Escola com identidade (Fase K): faixa azul, placa, relógio na
+  // fachada, marquise, mastro com bandeira, cerca baixa com portão e
+  // quadra desenhada no pátio da frente.
   {
     const school = cityLayout.school;
     const schoolLot = lotById(school.id)!;
     const schoolSize = buildingSizeForLot(schoolLot);
     const w = schoolSize.w;
     const d = schoolSize.d;
-    const h = 3.5;
+    const h = 3.8;
+    const front = d / 2;
     const group = new THREE.Group();
     group.position.set(school.x, 0, school.z);
     group.name = school.id;
-    group.add(box(w, h, d, school.color));
-    group.add(box(w + 0.4, 0.32, d + 0.4, 0x34495e, 0, h + 0.16, 0));
-    group.add(box(1.15, 1.7, 0.12, 0x2c3e50, 0, 0.85, d / 2 + 0.06));
-    group.add(box(1.6, 0.14, 0.5, 0xbcaaa4, 0, 0.07, d / 2 + 0.25));
-    [-w / 4, w / 4].forEach((x, windowIndex) => {
-      group.add(glowBox(0.95, 0.75, 0.1, windowIndex === 0, x, h * 0.55, d / 2 + 0.05));
-    });
-    for (const x of [-w / 2 - 0.5, w / 2 + 0.5]) {
-      const bush = createBush(0.3);
-      bush.position.set(x, 0.26, d / 2 + 0.9);
-      bush.userData.viewLayer = "detalhe";
-      group.add(bush);
+    const wallColor = new THREE.Color(school.color)
+      .lerp(new THREE.Color(0xf3ead8), 0.45).getHex();
+    group.add(box(w, h, d, wallColor));
+    const batch = new GeoBatch();
+    batch.box(w + 0.35, 0.45, d + 0.35, 0x8d8578, 0, 0.22, 0);
+    batch.box(w + 0.2, 0.14, d + 0.2, 0x7a8ba0, 0, h + 0.07, 0);
+    for (const side of [-1, 1]) {
+      batch.box(w + 0.45, 0.42, 0.24, 0x4a423c, 0, h + 0.21, side * (d / 2 + 0.1));
+      batch.box(0.24, 0.42, d + 0.45, 0x4a423c, side * (w / 2 + 0.1), h + 0.21, 0);
     }
-    const schoolTree = createTree("round");
-    schoolTree.position.set(w / 2 - 1, 0, d / 2 + 1.5);
-    schoolTree.userData.viewLayer = "detalhe";
+    batch.box(w + 0.12, 0.42, d + 0.12, 0x1565c0, 0, h - 0.55, 0);
+    // Porta + marquise + degraus.
+    batch.box(1.6, 2.4, 0.14, 0xf5f0e1, 0, 1.2, front + 0.05);
+    batch.box(1.3, 2.2, 0.16, 0x1565c0, 0, 1.1, front + 0.08);
+    batch.box(3.6, 0.12, 1.6, 0x1565c0, 0, 2.72, front + 0.8, { x: 0.14 });
+    batch.box(2.2, 0.13, 0.8, 0xbcaaa4, 0, 0.07, front + 0.45);
+    // Janelas de sala com moldura e peitoril.
+    for (const x of [-w / 3, -w / 6, w / 6, w / 3]) {
+      if (Math.abs(x) < 1.4) continue;
+      batch.box(1.25, 1.35, 0.1, 0xf5f0e1, x, h * 0.56, front + 0.04);
+      batch.box(1.35, 0.09, 0.2, 0xd7ccc8, x, h * 0.56 - 0.72, front + 0.08);
+    }
+    // Relógio da fachada.
+    batch.cylinder(0.62, 0.62, 0.12, 0xffffff, 0, h - 1.55, front + 0.1, { x: Math.PI / 2 }, 24);
+    batch.cylinder(0.68, 0.68, 0.08, 0x37474f, 0, h - 1.55, front + 0.05, { x: Math.PI / 2 }, 24);
+    batch.box(0.07, 0.44, 0.05, 0x263238, 0, h - 1.38, front + 0.18);
+    batch.box(0.34, 0.07, 0.05, 0x263238, 0.14, h - 1.55, front + 0.18);
+    // Mastro com bandeira no pátio.
+    batch.cylinder(0.05, 0.07, 5.4, 0x90a4ae, -w / 2 + 1.4, 2.7, front + 2.6);
+    batch.box(1.5, 0.85, 0.05, 0x2e7d32, -w / 2 + 2.2, 4.85, front + 2.6);
+    batch.box(1.5, 0.28, 0.06, 0xfdd835, -w / 2 + 2.2, 4.85, front + 2.6);
+    // Cerca baixa do pátio com portão alinhado à porta.
+    const fenceZ = front + 4.2;
+    for (const [fx, fw] of [[-(w / 4 + 1.1), w / 2 - 2.2], [w / 4 + 1.1, w / 2 - 2.2]] as const) {
+      batch.box(fw, 0.08, 0.07, 0xf5f0e1, fx, 0.78, fenceZ);
+      batch.box(fw, 0.08, 0.07, 0xf5f0e1, fx, 0.42, fenceZ);
+      const posts = Math.max(2, Math.round(fw / 1.4));
+      for (let i = 0; i <= posts; i += 1) {
+        batch.box(0.09, 0.92, 0.09, 0xf5f0e1, fx - fw / 2 + (fw / posts) * i, 0.46, fenceZ);
+      }
+    }
+    // Quadra do pátio: piso e linhas à direita da entrada.
+    batch.box(6.4, 0.06, 3.4, 0x2e7d6b, w / 4 + 0.6, 0.04, front + 2.5);
+    batch.box(6.4, 0.075, 0.12, 0xf5f5f5, w / 4 + 0.6, 0.05, front + 0.86);
+    batch.box(6.4, 0.075, 0.12, 0xf5f5f5, w / 4 + 0.6, 0.05, front + 4.14);
+    batch.box(0.12, 0.075, 3.4, 0xf5f5f5, w / 4 + 0.6, 0.05, front + 2.5);
+    // Identidade de cima/costas (revisão pós-Fase L): quadra pintada
+    // no teto (círculo central + linhas azuis/brancas) e janelas nos
+    // fundos — de cima ou por trás continua sendo a escola, não um
+    // galpão cinza.
+    batch.cylinder(1.5, 1.5, 0.05, 0xf5f5f5, 0, h + 0.16, 0, {}, 28);
+    batch.cylinder(1.32, 1.32, 0.06, 0x1565c0, 0, h + 0.17, 0, {}, 28);
+    batch.box(w - 1.6, 0.05, 0.22, 0xf5f5f5, 0, h + 0.16, 0);
+    batch.box(0.22, 0.05, d - 1.6, 0xf5f5f5, 0, h + 0.16, 0);
+    for (const x of [-w / 3, -w / 6, 0, w / 6, w / 3]) {
+      batch.box(1.25, 1.35, 0.1, 0xf5f0e1, x, h * 0.56, -front - 0.04);
+      batch.box(1.35, 0.09, 0.2, 0xd7ccc8, x, h * 0.56 - 0.72, -front - 0.08);
+    }
+    batch.box(1.3, 2.2, 0.16, 0x1565c0, 0, 1.1, -front - 0.08);
+    group.add(batch.build());
+    for (const x of [-w / 3, -w / 6, w / 6, w / 3]) {
+      if (Math.abs(x) < 1.4) continue;
+      group.add(glowBox(1.05, 1.15, 0.09, x < 0, x, h * 0.56, front + 0.07));
+      group.add(glowBox(1.05, 1.15, 0.09, x > 0, x, h * 0.56, -front - 0.07));
+    }
+    const sign = signTextureForText(school.name);
+    const signMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.72 * sign.aspect, 0.72),
+      new THREE.MeshBasicMaterial({ map: sign.texture, transparent: true }),
+    );
+    signMesh.position.set(0, h - 0.55, front + 0.14);
+    group.add(signMesh);
+    const schoolTree = createSpeciesTree("ipe", 1.7);
+    schoolTree.position.set(w / 2 - 1.2, 0, front + 2.4);
     group.add(schoolTree);
-    const yard = box(w + 0.4, 0.05, 1.8, 0xd7c7a5, 0, 0.03, d / 2 + 0.9);
-    yard.castShadow = false;
-    group.add(yard);
-    const schoolLabel = createLabel(school.name, .82);
-    schoolLabel.position.set(0, h + 1.1, 0);
+    const schoolLabel = createLabel(school.name, .82, "predio");
+    schoolLabel.position.set(0, h + 1.25, 0);
     group.add(schoolLabel);
     scene.add(group);
   }
@@ -1630,9 +2940,8 @@ export function createCity(procedural?: ProceduralWorld, seed?: number) {
       scene.add(disc);
     }
     const first = queueSlotsFor(buildingId)[0];
-    const queueLabel = createLabel(label, 0.55);
+    const queueLabel = createLabel(label, 0.55, "fila");
     queueLabel.position.set(first.x, 1.1, first.z);
-    queueLabel.userData.viewLayer = "detalhe";
     scene.add(queueLabel);
   }
   // Lotes vazios como terreno baldio (Fase B): grama seca e mato esparso no
@@ -1648,6 +2957,80 @@ export function createCity(procedural?: ProceduralWorld, seed?: number) {
       scene.add(weed);
     }
   }
+  // Árvores de rua e manchas de grama (Fase K): a cidade lê como mapa
+  // plantado, não como lajes verdes vazias. Fundidas por cor (vento
+  // fica nas árvores da praça/casas/escola, que são objetos próprios).
+  {
+    const treeBatch = new GeoBatch();
+    const speciesCycle: TreeSpecies[] = ["redonda", "redonda", "ipe", "redonda", "jacaranda", "redonda"];
+    let treeIndex = 0;
+    for (const street of streets) {
+      const isEW = street.axis === "x";
+      const length = isEW ? cityLayout.width : cityLayout.depth;
+      for (let along = -length / 2 + 14; along < length / 2 - 8; along += 26) {
+        for (const side of [-5.9, 5.9]) {
+          const offsetAlong = along + (side > 0 ? 13 : 0);
+          if (offsetAlong > length / 2 - 8) continue;
+          const x = isEW ? offsetAlong : street.at + side;
+          const z = isEW ? street.at + side : offsetAlong;
+          // Longe de cruzamentos, da praça e de qualquer pegada.
+          if (streets.some((other) => other.axis !== street.axis
+            && Math.abs((isEW ? x : z) - other.at) < 10)) continue;
+          if (Math.abs(x - cityLayout.plaza.x) < 23 && Math.abs(z - cityLayout.plaza.z) < 18) continue;
+          if (isInsideFootprint(x, z, 1.2)) continue;
+          const species = speciesCycle[treeIndex % speciesCycle.length];
+          treeIndex += 1;
+          treeBatch.cylinder(0.85, 0.95, 0.22, 0xa89a80, x, 0.11, z, {}, 12);
+          treeBatch.cylinder(0.13, 0.19, 2.1, 0x6d4c41, x, 1.2, z, {}, 7);
+          treeBatch.sphere(1.35, TREE_CANOPY_COLORS[species], x, 3.05, z, { y: 0.88 });
+          treeBatch.sphere(0.9, TREE_CANOPY_COLORS[species], x + 0.75, 2.55, z + 0.3, { y: 0.85 });
+        }
+      }
+    }
+    // Manchas de grama nos quarteirões vazios (variação determinística).
+    let patchSeed = 20261211;
+    const nextPatch = () => {
+      patchSeed = (patchSeed * 1103515245 + 12345) % 2147483648;
+      return patchSeed / 2147483648;
+    };
+    for (let i = 0; i < 90; i += 1) {
+      const x = (nextPatch() - 0.5) * (cityLayout.width - 16);
+      const z = (nextPatch() - 0.5) * (cityLayout.depth - 16);
+      if (streets.some((street) => Math.abs((street.axis === "x" ? z : x) - street.at) < 8)) continue;
+      if (Math.abs(x - cityLayout.plaza.x) < 22 && Math.abs(z - cityLayout.plaza.z) < 17) continue;
+      if (isInsideFootprint(x, z, 2)) continue;
+      const radius = 2.6 + nextPatch() * 4.2;
+      treeBatch.cylinder(radius, radius, 0.04, i % 2 ? 0x6da04e : 0x7fb35c, x, 0.02, z, {}, 14);
+    }
+    scene.add(treeBatch.build({ castShadow: false }));
+  }
+
+  // Halo dos postes (1 Points), clima com presença e copas do vento.
+  {
+    const lampPositions = [
+      ...streetLampPositions(),
+      ...[[-18.6, -13.6], [18.6, -13.6], [-18.6, 13.6], [18.6, 13.6]]
+        .map(([dx, dz]) => ({ x: cityLayout.plaza.x + dx, z: cityLayout.plaza.z + dz })),
+    ];
+    const positions = new Float32Array(lampPositions.length * 3);
+    lampPositions.forEach((lamp, i) => {
+      positions[i * 3] = lamp.x;
+      positions[i * 3 + 1] = 2.05;
+      positions[i * 3 + 2] = lamp.z;
+    });
+    const glowGeometry = new THREE.BufferGeometry();
+    glowGeometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    if (!lampGlowMaterial.map) lampGlowMaterial.map = radialGlowTexture();
+    const glow = new THREE.Points(glowGeometry, lampGlowMaterial);
+    glow.frustumCulled = false;
+    glow.renderOrder = 4;
+    scene.add(glow);
+  }
+  createWeatherVisuals(scene);
+  // Fase L: funde o estático e instancia postes/janelas acesas antes de
+  // coletar as copas do vento (que ficam fora da fusão, balançando).
+  mergeStaticCity(scene);
+  collectWindCanopies(scene);
   return scene;
 }
 

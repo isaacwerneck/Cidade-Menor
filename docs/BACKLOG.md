@@ -113,6 +113,22 @@ v0.x) continua abaixo como histórico — não é mais o plano de trabalho.
   semeado (R$ 600/adulto + 200 madeira/150 pedra) e 30 dias por ticks em
   1 seed. Isso NÃO prova salários em dia em 2 anos, aluguéis sem atraso
   em 2 anos, nem crescimento por demanda sem capital semeado.
+- [x] **Redesign do HUD — Fases G–L (v1.5.0–v2.0.0, docs/PLANO-HUD.md):**
+  G medição/fundação da interface; H dashboard em tela específica e
+  controladores; I câmera de mapa completa (arrastar/scroll contínuo/
+  girar/seguir/minimapa); J inspetores completos com clique no mundo;
+  K gráficos novos (identidade de prédios, silhueta, carga visível,
+  rótulos com orçamento); L otimização profunda e blindagem — grade
+  espacial na separação (tick 500 pessoas 50,4 → 3,3 ms de média),
+  cidade estática fundida + instanciamento + cache de materiais, corpo
+  em 1 malha, LOD/orçamentos consolidados (draw calls da cidade
+  inicial em alta 934–1.186 → 136–146, meta < ~150), sincronização com
+  cache de payload + ETag/304 (delta/WebSocket descartados com
+  medição), varredura 2 anos × 5 seeds e suíte inteira verdes. Detalhe
+  e números em `docs/RELATORIO-HUD.md`. Pendente: frame real na
+  GTX 1650 (60 fps alta/200, 30 fps baixa/500) e conferência visual do
+  Isaac; delta de sincronização só se a cidade real de 500 pesar no
+  parse (split rápido/devagar já medido, cortaria ~30% do JSON).
 
 ## Funcionando
 - [x] Cidade 3D gerada por código

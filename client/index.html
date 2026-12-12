@@ -8,67 +8,106 @@
   <body>
     <main id="app">
       <canvas id="game"></canvas>
-      <section id="hud" class="panel">
-        <strong>Cidade Menor</strong>
+
+      <!-- HUD das Fases H/I/J (PLANO-HUD §3/§4/§5, v1.8.0): a cidade é a
+           tela. Em repouso: relógio, resumo de uma linha, minimapa,
+           tempo e zoom com nível de leitura e barra de escala.
+           Dashboard, busca, camadas e opções abrem sob demanda. -->
+      <section id="zone-clock" class="panel hud-zone" aria-label="Relógio da cidade">
+        <div class="clock-head">
+          <strong>Cidade Menor</strong>
+          <span id="clock-weather" class="muted"></span>
+        </div>
+        <div id="clock-time">--:--</div>
+        <div id="clock-date" class="muted">conectando ao servidor…</div>
         <span id="status">conectando ao servidor…</span>
-        <small>Clique numa fábrica para entrar · Esc ou porta para sair · roda aproxima/afasta · arrastar move a vista</small>
-        <div class="controls">
-          <button id="pause" type="button">Pausar</button>
-          <button id="speed" type="button">Velocidade 1×</button>
-          <button id="zoom-out" type="button">− Vista</button>
-          <button id="zoom-in" type="button">+ Vista</button>
-          <button id="view-reset" type="button">Ver cidade</button>
-          <button id="reset" type="button">Reiniciar mundo</button>
-        </div>
-        <div class="view-controls" id="view-controls">
-          <label>Qualidade
-            <select id="quality">
-              <option value="baixo">Baixo</option>
-              <option value="medio">Médio</option>
-              <option value="alto">Alto</option>
-            </select>
-          </label>
-          <label>Tema
-            <select id="theme">
-              <option value="dia">Dia</option>
-              <option value="dourado">Dourado</option>
-              <option value="noite">Noite</option>
-              <option value="automatico">Automático</option>
-            </select>
-          </label>
-          <label><input type="checkbox" id="layer-names" checked /> Nomes</label>
-          <label><input type="checkbox" id="layer-resources" checked /> Recursos</label>
-          <label><input type="checkbox" id="layer-detail" checked /> Detalhe</label>
-          <label><input type="checkbox" id="layer-landuse" /> Uso do solo</label>
-          <label><input type="checkbox" id="layer-transport" /> Transporte</label>
-          <label><input type="checkbox" id="layer-landprice" /> Preço da terra</label>
-          <label><input type="checkbox" id="layer-works" /> Obras</label>
-          <label><input type="checkbox" id="layer-alerts" /> Alertas</label>
-          <label><input type="checkbox" id="layer-shortage" /> Escassez</label>
-          <label><input type="checkbox" id="layer-housing-demand" /> Demanda de moradia</label>
-          <button id="photo" type="button">Modo foto (F)</button>
-          <button id="follow-stop" type="button" hidden>Parar de seguir</button>
-        </div>
-        <div class="view-controls" id="search-controls">
-          <label>Buscar pessoa
-            <input type="search" id="search" placeholder="nome…" autocomplete="off" />
-          </label>
-          <label>Mostrar
-            <select id="filter">
-              <option value="todos">Todos</option>
-              <option value="atencao">Precisando de atenção</option>
-              <option value="desempregados">Desempregados</option>
-              <option value="trabalhando">Trabalhando</option>
-              <option value="dormindo">Dormindo</option>
-              <option value="estudando">Estudando</option>
-              <option value="carregando">Carregando material</option>
-            </select>
-          </label>
-        </div>
       </section>
-      <aside id="details" class="panel"></aside>
-      <section id="events" class="panel"></section>
-      <button id="photo-exit" type="button" hidden>Sair do modo foto (F)</button>
+
+      <nav id="toolbar" class="panel hud-zone" aria-label="Painéis">
+        <button id="tool-dashboard" type="button" aria-keyshortcuts="b">Dashboard <kbd>B</kbd></button>
+        <button id="tool-search" type="button" aria-keyshortcuts="/">Buscar <kbd>/</kbd></button>
+        <button id="tool-layers" type="button" aria-keyshortcuts="c">Camadas <span id="layers-alert-count" class="alert-badge" hidden></span> <kbd>C</kbd></button>
+        <button id="tool-options" type="button" aria-keyshortcuts="o" aria-label="Opções">⚙ Opções <kbd>O</kbd></button>
+        <button id="tool-photo" type="button" aria-keyshortcuts="p">Foto <kbd>P</kbd></button>
+      </nav>
+
+      <button id="zone-summary" class="panel hud-zone" type="button"
+        aria-label="Resumo da cidade — abrir o dashboard" aria-keyshortcuts="b">
+        <span id="summary-line">resumo da cidade…</span>
+        <span class="summary-open" aria-hidden="true">ver ›</span>
+      </button>
+
+      <!-- Painel sob demanda: dashboard (largo) ou painel lateral
+           (busca/camadas/opções/inspetor). No celular vira folha inferior. -->
+      <section id="panel" class="panel" hidden aria-label="Painel"></section>
+
+      <!-- Minimapa (Fase I): base-esquerda, retângulo da vista, norte
+           girando com a câmera; clicar/arrastar move a vista. -->
+      <section id="minimap-wrap" class="panel hud-zone" aria-label="Minimapa">
+        <canvas id="minimap" width="168" height="126"></canvas>
+        <span id="minimap-north" aria-hidden="true">N↑</span>
+      </section>
+
+      <!-- Selo de seguir (Fase I): perto do foco, com "dentro de…" e
+           "voltar a seguir" quando o arrasto pausa o acompanhamento. -->
+      <div id="follow-chip" class="panel" hidden>
+        <span id="follow-label"></span>
+        <button id="follow-resume" type="button" hidden>Voltar a seguir</button>
+        <button id="follow-stop" type="button">Parar</button>
+      </div>
+
+      <section id="events" class="panel" aria-label="Eventos recentes">
+        <div class="events-head">
+          <strong>Eventos</strong>
+          <span id="events-count" class="muted"></span>
+          <button id="events-toggle" type="button" aria-expanded="false">filtrar</button>
+        </div>
+        <div id="events-filters" hidden></div>
+        <div id="events-list"></div>
+      </section>
+
+      <aside id="legend" class="panel" hidden aria-label="Legenda das camadas"></aside>
+
+      <div id="filter-chip" class="panel" hidden>
+        <span id="filter-chip-label"></span>
+        <button id="filter-clear" type="button" aria-label="Limpar filtro (Esc)">✕</button>
+      </div>
+
+      <nav id="zone-time" class="panel hud-zone" aria-label="Controles de tempo">
+        <button id="pause" type="button" aria-keyshortcuts="Space">⏸ Pausar</button>
+        <div class="segmented" role="group" aria-label="Velocidade">
+          <button type="button" data-speed="1" aria-keyshortcuts="1">1×</button>
+          <button type="button" data-speed="2" aria-keyshortcuts="2">2×</button>
+          <button type="button" data-speed="4" aria-keyshortcuts="3">4×</button>
+          <button type="button" data-speed="6" aria-keyshortcuts="4">6×</button>
+        </div>
+        <button id="advance-day" type="button" aria-keyshortcuts="n"
+          title="Roda em 6× até a meia-noite seguinte e pausa (N)">⏭ dia</button>
+      </nav>
+
+      <nav id="zone-zoom" class="panel hud-zone" aria-label="Zoom e câmera">
+        <button id="rotate-left" type="button" aria-keyshortcuts="q"
+          title="Girar a vista 45° (Q)" aria-label="Girar a vista 45 graus para a esquerda">⟲</button>
+        <button id="zoom-out" type="button" aria-label="Afastar" title="Afastar (−)">−</button>
+        <span class="zoom-readout">
+          <span id="zoom-label" class="muted">vista</span>
+          <span id="scale-bar" aria-hidden="true"><span id="scale-bar-line"></span><span id="scale-bar-label">0—10 m</span></span>
+        </span>
+        <button id="zoom-in" type="button" aria-label="Aproximar" title="Aproximar (+)">+</button>
+        <button id="rotate-right" type="button" aria-keyshortcuts="e"
+          title="Girar a vista 45° (E)" aria-label="Girar a vista 45 graus para a direita">⟳</button>
+        <button id="view-reset" type="button" aria-keyshortcuts="0"
+          title="Enquadrar a cidade inteira (0 ou Home)">Ver cidade</button>
+      </nav>
+
+      <!-- Fase J: hover com nome, nome flutuante do selecionado e
+           balão de decisão da pessoa selecionada/seguida. -->
+      <div id="hover-tip" hidden></div>
+      <div id="selected-label" hidden></div>
+      <div id="decision-balloon" hidden></div>
+
+      <div id="modal" hidden></div>
+      <button id="photo-exit" type="button" hidden>Sair do modo foto (P)</button>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

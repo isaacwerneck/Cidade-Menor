@@ -12,7 +12,18 @@ import {
  * com estas peças; o detalhe determinístico vem de `shared/cityDetail.ts`.
  */
 
-const material = (color: number) => new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
+/** Cache de materiais por cor da paleta (Fase L, v2.0.0): mesmo cache
+ *  conceitual do createCity — peça repetida não cria material novo.
+ *  Telhado de casa é clonado pelo createCity (desgaste recolore). */
+const materialCache = new Map<number, THREE.MeshStandardMaterial>();
+const material = (color: number) => {
+  let cached = materialCache.get(color);
+  if (!cached) {
+    cached = new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
+    materialCache.set(color, cached);
+  }
+  return cached;
+};
 
 function box(width: number, height: number, depth: number, color: number, x = 0, y = height / 2, z = 0) {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), material(color));
@@ -27,19 +38,19 @@ export function createRoof(kind: RoofKind, width: number, depth: number, height:
   const group = new THREE.Group();
   group.position.y = height;
   if (kind === "duas-aguas") {
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(width, depth) * 0.78, 0.95, 4), material(roofColor));
-    roof.position.y = 0.48;
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(width, depth) * 0.78, 2.2, 4), material(roofColor));
+    roof.position.y = 1.1;
     roof.rotation.y = Math.PI / 4;
     roof.castShadow = true;
     group.add(roof);
   } else if (kind === "quatro-aguas") {
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(width, depth) * 0.72, 1.15, 4), material(roofColor));
-    roof.position.y = 0.58;
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(width, depth) * 0.72, 2.4, 4), material(roofColor));
+    roof.position.y = 1.2;
     roof.rotation.y = Math.PI / 4;
     roof.scale.set(1, 1, depth / width);
     roof.castShadow = true;
     group.add(roof);
-    const ridge = box(width * 0.5, 0.12, 0.3, roofColor, 0, 1.1, 0);
+    const ridge = box(width * 0.5, 0.12, 0.3, roofColor, 0, 2.28, 0);
     group.add(ridge);
   } else if (kind === "plano") {
     group.add(box(width + 0.5, 0.18, depth + 0.5, roofColor, 0, 0.09, 0));
@@ -180,6 +191,7 @@ export function createSpeciesTree(species: TreeSpecies, scale = 1): THREE.Group 
     const canopy = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.4, 8), material(canopyColor));
     canopy.position.y = 1.25;
     canopy.castShadow = true;
+    canopy.userData.canopy = true;
     group.add(canopy);
   } else if (species === "ipe" || species === "jacaranda") {
     // Copa florida e espalhada, com flores no chão.
@@ -187,6 +199,7 @@ export function createSpeciesTree(species: TreeSpecies, scale = 1): THREE.Group 
     canopy.position.y = 1.2;
     canopy.scale.set(1.25, 0.85, 1.25);
     canopy.castShadow = true;
+    canopy.userData.canopy = true;
     group.add(canopy);
     const petals = new THREE.Mesh(new THREE.CircleGeometry(0.5, 12), material(canopyColor));
     petals.rotation.x = -Math.PI / 2;
@@ -196,6 +209,7 @@ export function createSpeciesTree(species: TreeSpecies, scale = 1): THREE.Group 
     const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.55, 10, 8), material(canopyColor));
     canopy.position.y = 1.15;
     canopy.castShadow = true;
+    canopy.userData.canopy = true;
     group.add(canopy);
   }
   return group;
@@ -221,12 +235,20 @@ export function createHydrant(): THREE.Group {
   return group;
 }
 
-/** Faixa de pedestre: listras brancas atravessando a pista. */
+/** Faixa de pedestre (Fase K): banda de ~3 m sobre a pista com 5 barras
+ *  brancas de contorno escuro — contraste certo de dia, no dourado e à
+ *  noite, sem virar piano cobrindo o cruzamento. `axis` é o eixo da rua
+ *  atravessada. */
 export function createCrosswalk(axis: "x" | "z"): THREE.Group {
   const group = new THREE.Group();
-  group.userData.viewLayer = "detalhe";
-  for (let i = -3; i <= 3; i += 1) {
-    const stripe = box(axis === "x" ? 0.6 : 7, 0.02, axis === "x" ? 7 : 0.6, 0xffffff, axis === "x" ? i * 1 : 0, 0.01, axis === "x" ? 0 : i * 1);
+  for (let i = -2; i <= 2; i += 1) {
+    const along = i * 0.72;
+    const outline = box(axis === "x" ? 0.58 : 6.4, 0.015, axis === "x" ? 6.4 : 0.58,
+      0x22282e, axis === "x" ? along : 0, 0.008, axis === "x" ? 0 : along);
+    outline.castShadow = false;
+    group.add(outline);
+    const stripe = box(axis === "x" ? 0.46 : 6.2, 0.02, axis === "x" ? 6.2 : 0.46,
+      0xf7f7f2, axis === "x" ? along : 0, 0.014, axis === "x" ? 0 : along);
     stripe.castShadow = false;
     group.add(stripe);
   }

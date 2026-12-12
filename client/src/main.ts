@@ -1,98 +1,212 @@
 import * as THREE from "three";
 import "./style.css";
-import { cityLayout, emptyLots, factoryDoor, homeDoor, houseLotById, type FactoryLayout } from "../../shared/layout";
 import {
-  clampViewSize, distanceMeters, formatDistance, generateTerrain, terrainAt, travelTimeMinutes, walkingMinutesBetween, viewWidthMeters, zoomLevelForViewSize,
-  ISLAND_DEPTH_UNITS, ISLAND_WIDTH_UNITS, TERRAIN_KIND_LABELS, type TerrainGrid,
-} from "../../shared/terrain";
+  cityLayout, doorForLot, factoryDoor, houseDoor, houseLotById, lotById, lots,
+  resetLots, resourceSites, schoolDoor, type FactoryLayout,
+} from "../../shared/layout";
+import { formatDistance, viewWidthMeters } from "../../shared/terrain";
+import {
+  bodyFadeFor, detailFadeFor, groundBasis, groundToScreen,
+  MapCamera, scaleBarFor, screenToGround,
+  CAMERA_HEIGHT_M, CAMERA_HORIZONTAL_M,
+  type CityBounds, type GroundPoint,
+} from "./camera";
+import { Minimap } from "./ui/minimap";
 import { dateFromAbsoluteDay, MONTH_NAMES, seasonForMonth } from "../../shared/calendar";
+import { appearanceForId } from "../../shared/life";
+import type { Resident, WorldState } from "../../shared/types";
 import {
-  appearanceForId, canWork, COLLEGE_SUBJECT_LABELS, collegeWaitingLabel, isEnrolledHigherEd, isHigherEdCompleted, meetsProfessionRequirement, openCollegeSubjects, outfitNeedsReplacement,
-  OUTFIT_STYLE_LABELS, performanceBandFor, PROFESSION_LABELS, SHIFT_LABELS, stageForAge,
-} from "../../shared/life";
-import { itemNames, type Factory, type ItemId, type Resident, type WorldState } from "../../shared/types";
-import { BASE_PRICES, carryingThought, economySummaryFor, familyMoneyFor } from "../../shared/economy";
-import {
-  DEFAULT_VIEW_OPTIONS, GRAPHICS_QUALITY_LABELS, THEME_LABELS, detailDistanceForQuality, normalizeViewOptions, pixelRatioForQuality, resolveTheme, resolveThemePalette, shadowsEnabledForQuality, themeBlendForHour,
-  type GraphicsQuality, type ViewOptions, type ViewTheme,
+  DEFAULT_VIEW_OPTIONS, detailDistanceForQuality, normalizeViewOptions,
+  pixelRatioForQuality, resolveTheme, resolveThemePalette, shadowsEnabledForQuality,
+  type GraphicsQuality, type UiScale, type ViewOptions, type ViewTheme,
 } from "../../shared/viewOptions";
-import { ALERT_LABELS, LAND_PRICE_LABELS, LAND_USE_LABELS, WORK_LABELS, alertSummaryFor, focusPlaces, focusTargetForPlace, type FocusPlaceKind } from "../../shared/mapLayers";
-import { applyBoatPosition, applyBuiltHouses, applyDayNight, applyDetailDistance, applyGrowthBuildings, applyHouseAlerts, applyHouseConditions, applyHousingDemandMarkers, applySecondCity, applyShortageMarkers, applyTheme, applyVegetationDensity, applyViewLayers, createCity } from "./city/createCity";
-import { CONDO_FEE_PER_MONTH, growthSummaryFor, houseBandFor, houseCapacityFor, houseValueFor, monthlyRentFor, PROJECT_STAGE_LABELS, RENOVATION_THRESHOLD } from "../../shared/housing";
-import { councilSizeFor, monthlyServicesCostFor, monthlyTaxFor, monthlyUpkeepFor, PRODUCTION_BUILDING_LABELS, REGIONAL_PRODUCTION_ITEMS, SECOND_CITY_SPECIALIZATION_LABELS, settlementFestivalStatusFor, settlementRoadLabelFor, settlementRoadStateFor, settlementSchoolQualityFor, settlementServiceLabelFor, settlementServicesSummaryFor, settlementWorkFor, settlementWorkLabelFor, settlementWorkProgressFor, settlementWorksSummaryFor, specializationTransitionCostFor, specializationTransitionDurationFor, specializationTransitionProgressFor, specializationVoteSummaryFor, topTradeDemandFor } from "../../shared/secondCity";
-import { nextDepartureDay } from "../../shared/trade";
-import { reputationLabelFor } from "../../shared/reputation";
-import { BOAT_LEG_LABELS, boatPositionFor, floatDayFor } from "../../shared/boat";
+import { focusTargetForPlace, type FocusPlaceKind } from "../../shared/mapLayers";
+import {
+  animateWeatherVisuals, applyBoatPosition, applyBuiltHouses, applyDayNight,
+  applyDetailFade, applyGrowthBuildings, applyHouseAlerts, applyHouseConditions,
+  applyHousingDemandMarkers, applySecondCity, applyShortageMarkers, applySunTheme,
+  applyTheme, applyVegetationDensity, applyViewLayers, applyWeatherVisuals,
+  createCity, refreshDetailFadeCache, resetCityModuleState, updateSunShadow,
+} from "./city/createCity";
+import { labelStats, updateLabels } from "./ui/label";
+import type { WorkGesture } from "../../shared/life";
+import { boatPositionFor, floatDayFor } from "../../shared/boat";
 import { fogFactorFor, lampGlowFactorFor, rainDropCountFor, weatherForDay, type DayWeather } from "../../shared/weather";
 import { createFactoryInterior } from "./interior/createFactoryInterior";
 import { createWorker, lodForDistance, type WorkerVisual } from "./workers/createWorker";
+import { PerfPanel } from "./ui/perf";
+import { setTextIfChanged } from "./ui/shell";
+import { buildWorldIndex, type WorldIndex } from "./ui/worldIndex";
+import { ClientSeries } from "./ui/series";
+import { dashboardHtml, summaryLineText } from "./ui/dashboard";
+import {
+  classifyEvents, escapeHtml, eventFilterChipsHtml, eventListHtml, type EventKind,
+} from "./ui/events";
+import {
+  emptySearchHtml, filterResidents, MAP_FILTERS, searchEntries, searchResultsHtml,
+  type MapFilter,
+} from "./ui/search";
+import {
+  decisionFor, inspectorSkeletonHtml, updateInspector, type Selection,
+} from "./ui/inspector";
+import {
+  pickAt, personScreenPos, selectionAnchor, selectionKey,
+  type PickCamera, type PickResult,
+} from "./picking";
+import { activeAlertCount, layersPanelHtml, legendHtml, type LayerKey } from "./ui/layers";
+import { optionsPanelHtml, resetConfirmHtml } from "./ui/options";
+import { morphHtml } from "./ui/morph";
+
+// Fase G (PLANO-HUD §7.1): `?perf=1` abre o painel de performance;
+// `?scene=20|200|500` observa uma cena de referência fixa (somente
+// leitura) em vez do mundo real — medição reproduzível sem tocar no save.
+// Fase H: `?dashboard=1`, `?panel=busca|camadas|opcoes`,
+// `?filter=atencao|desempregados|carregando` e `?q=texto` abrem o HUD
+// num estado conhecido (prints/medição headless reproduzíveis).
+const urlParams = new URLSearchParams(window.location.search);
+const sceneParam = Number(urlParams.get("scene"));
+const referenceScene = [20, 200, 500].includes(sceneParam) ? sceneParam : undefined;
+const perfPanel = new PerfPanel(urlParams.get("perf") === "1");
 
 const canvas = document.querySelector<HTMLCanvasElement>("#game")!;
 const status = document.querySelector<HTMLSpanElement>("#status")!;
-
-/** Financiamento e valorização (v0.37.0): valor de mercado da casa pelo
- *  terreno do lote — a grade do terreno é gerada uma vez por seed e reusada
- *  em cada atualização do HUD, sem regerar a ilha a cada segundo. */
-let cachedTerrainSeed = -1;
-let cachedTerrainGrid: TerrainGrid | null = null;
-function houseMarketValue(seed: number, house: { id: string; condition: number; floors?: number }): number {
-  if (cachedTerrainSeed !== seed || !cachedTerrainGrid) {
-    cachedTerrainGrid = generateTerrain(seed);
-    cachedTerrainSeed = seed;
-  }
-  const lot = houseLotById(house.id);
-  const multiplier = lot ? terrainAt(cachedTerrainGrid, lot.x, lot.z).buildCostMultiplier : 1;
-  return houseValueFor(house.condition, house.floors ?? 1, multiplier);
-}
-const details = document.querySelector<HTMLElement>("#details")!;
-const events = document.querySelector<HTMLElement>("#events")!;
+const panel = document.querySelector<HTMLElement>("#panel")!;
+const eventsSection = document.querySelector<HTMLElement>("#events")!;
+const eventsList = document.querySelector<HTMLElement>("#events-list")!;
+const eventsFilters = document.querySelector<HTMLElement>("#events-filters")!;
+const eventsCount = document.querySelector<HTMLElement>("#events-count")!;
+const eventsToggle = document.querySelector<HTMLButtonElement>("#events-toggle")!;
+const legend = document.querySelector<HTMLElement>("#legend")!;
+const modal = document.querySelector<HTMLElement>("#modal")!;
 const pauseButton = document.querySelector<HTMLButtonElement>("#pause")!;
-const speedButton = document.querySelector<HTMLButtonElement>("#speed")!;
-const resetButton = document.querySelector<HTMLButtonElement>("#reset")!;
+const advanceButton = document.querySelector<HTMLButtonElement>("#advance-day")!;
+const speedButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-speed]")];
 const zoomInButton = document.querySelector<HTMLButtonElement>("#zoom-in")!;
 const zoomOutButton = document.querySelector<HTMLButtonElement>("#zoom-out")!;
 const viewResetButton = document.querySelector<HTMLButtonElement>("#view-reset")!;
-const qualitySelect = document.querySelector<HTMLSelectElement>("#quality")!;
-const themeSelect = document.querySelector<HTMLSelectElement>("#theme")!;
-const namesCheckbox = document.querySelector<HTMLInputElement>("#layer-names")!;
-const resourcesCheckbox = document.querySelector<HTMLInputElement>("#layer-resources")!;
-const detailCheckbox = document.querySelector<HTMLInputElement>("#layer-detail")!;
-const landUseCheckbox = document.querySelector<HTMLInputElement>("#layer-landuse")!;
-const transportCheckbox = document.querySelector<HTMLInputElement>("#layer-transport")!;
-const landPriceCheckbox = document.querySelector<HTMLInputElement>("#layer-landprice")!;
-const worksCheckbox = document.querySelector<HTMLInputElement>("#layer-works")!;
-const alertsCheckbox = document.querySelector<HTMLInputElement>("#layer-alerts")!;
-const shortageCheckbox = document.querySelector<HTMLInputElement>("#layer-shortage")!;
-const housingDemandCheckbox = document.querySelector<HTMLInputElement>("#layer-housing-demand")!;
-const searchInput = document.querySelector<HTMLInputElement>("#search")!;
-const filterSelect = document.querySelector<HTMLSelectElement>("#filter")!;
-const photoButton = document.querySelector<HTMLButtonElement>("#photo")!;
+const summaryButton = document.querySelector<HTMLButtonElement>("#zone-summary")!;
+const summaryLine = document.querySelector<HTMLElement>("#summary-line")!;
+const toolbarButtons = {
+  dashboard: document.querySelector<HTMLButtonElement>("#tool-dashboard")!,
+  search: document.querySelector<HTMLButtonElement>("#tool-search")!,
+  layers: document.querySelector<HTMLButtonElement>("#tool-layers")!,
+  options: document.querySelector<HTMLButtonElement>("#tool-options")!,
+  photo: document.querySelector<HTMLButtonElement>("#tool-photo")!,
+};
+const layersAlertCount = document.querySelector<HTMLElement>("#layers-alert-count")!;
+const filterChip = document.querySelector<HTMLElement>("#filter-chip")!;
+const filterChipLabel = document.querySelector<HTMLElement>("#filter-chip-label")!;
+const filterClearButton = document.querySelector<HTMLButtonElement>("#filter-clear")!;
 const photoExitButton = document.querySelector<HTMLButtonElement>("#photo-exit")!;
+const followChip = document.querySelector<HTMLElement>("#follow-chip")!;
+const followLabel = document.querySelector<HTMLElement>("#follow-label")!;
+const followResumeButton = document.querySelector<HTMLButtonElement>("#follow-resume")!;
 const followStopButton = document.querySelector<HTMLButtonElement>("#follow-stop")!;
+const scaleBarLine = document.querySelector<HTMLElement>("#scale-bar-line")!;
+const scaleBarLabel = document.querySelector<HTMLElement>("#scale-bar-label")!;
+const rotateLeftButton = document.querySelector<HTMLButtonElement>("#rotate-left")!;
+const rotateRightButton = document.querySelector<HTMLButtonElement>("#rotate-right")!;
+const minimapCanvas = document.querySelector<HTMLCanvasElement>("#minimap")!;
+const minimapNorth = document.querySelector<HTMLElement>("#minimap-north")!;
+const hoverTip = document.querySelector<HTMLElement>("#hover-tip")!;
+const decisionBalloon = document.querySelector<HTMLElement>("#decision-balloon")!;
+const selectedLabel = document.querySelector<HTMLElement>("#selected-label")!;
+const clockTime = document.querySelector<HTMLElement>("#clock-time")!;
+const clockDate = document.querySelector<HTMLElement>("#clock-date")!;
+const clockWeather = document.querySelector<HTMLElement>("#clock-weather")!;
+const zoomLabel = document.querySelector<HTMLElement>("#zoom-label")!;
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
+// Sombras suaves (Fase K, §6.1) e tom neutro: cor fiel sem estourar
+// nos três temas de luz, combinando com o HUD cinza.
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 1.12;
 
 const camera = new THREE.OrthographicCamera(-16, 16, 10, -10, 0.1, 600);
 camera.position.set(30, 34, 30);
 camera.lookAt(0, 0, 0);
 
-// Zoom por níveis tipo mapa (Fase 0.5, v0.16.0): roda/botões mudam a
-// viewSize; arrastar move o alvo no chão. Longe (cidade ou mais), as
-// pessoas viram pontos agregados em vez de corpos detalhados.
-const CAMERA_OFFSET = new THREE.Vector3(30, 34, 30);
-let viewSize = window.innerWidth < 700 ? 22 : 18.5;
-const viewTarget = new THREE.Vector3(0, 0, 0);
+// Câmera de mapa (Fase I do PLANO-HUD §4.2/§5, v1.7.0): zoom contínuo
+// ancorado no cursor/pinça com easing, pan por arrasto/WASD/setas com
+// inércia, voo suave, giro em passos de 45° (Q/E), seguir com zona
+// morta e níveis de leitura com fade cruzado (cidade/bairro/rua/pessoa).
+// A matemática mora em client/src/camera.ts; aqui só posicionamos a
+// câmera ortográfica e ligamos gestos/teclas/HUD.
+const mapCamera = new MapCamera(window.innerWidth < 700 ? 22 : 18.5);
+let minimap: Minimap | undefined;
+/** Fades atuais dos níveis de leitura (suavizados no tempo, ~200 ms). */
+let currentBodyFade = bodyFadeFor(mapCamera.viewSize);
+let currentDetailFade = 1;
+
+/** Limites urbanos reais: lotes construídos + prédios do crescimento.
+ *  É o que "ver cidade inteira" enquadra — cresce com a cidade. */
+function urbanBounds(nextWorld?: WorldState): CityBounds {
+  let minX = Infinity; let maxX = -Infinity; let minZ = Infinity; let maxZ = -Infinity;
+  const include = (x: number, z: number, w: number, d: number) => {
+    minX = Math.min(minX, x - w / 2); maxX = Math.max(maxX, x + w / 2);
+    minZ = Math.min(minZ, z - d / 2); maxZ = Math.max(maxZ, z + d / 2);
+  };
+  for (const lot of lots) {
+    if (lot.use !== "vazio") include(lot.x, lot.z, lot.w, lot.d);
+  }
+  for (const building of nextWorld?.growth?.buildings ?? []) {
+    const lot = lotById(building.lotId);
+    if (lot) include(lot.x, lot.z, lot.w, lot.d);
+  }
+  for (const house of nextWorld?.houses ?? []) {
+    const lot = houseLotById(house.id);
+    if (lot) include(lot.x, lot.z, lot.w, lot.d);
+  }
+  if (!Number.isFinite(minX)) return { minX: -90, maxX: 90, minZ: -60, maxZ: 60 };
+  return { minX, maxX, minZ, maxZ };
+}
+
+/** Limites de navegação/minimapa: núcleo urbano + sítios de recurso
+ *  (fazenda/mata/pedreira são lugares de trabalho — dá para ir até lá,
+ *  mas o pan não passeia pela ilha inteira). */
+function navigationBounds(nextWorld?: WorldState): CityBounds {
+  const bounds = urbanBounds(nextWorld);
+  for (const site of resourceSites) {
+    bounds.minX = Math.min(bounds.minX, site.x - site.w / 2);
+    bounds.maxX = Math.max(bounds.maxX, site.x + site.w / 2);
+    bounds.minZ = Math.min(bounds.minZ, site.z - site.d / 2);
+    bounds.maxZ = Math.max(bounds.maxZ, site.z + site.d / 2);
+  }
+  return bounds;
+}
+let frameBounds: CityBounds = urbanBounds();
+mapCamera.bounds = navigationBounds();
+mapCamera.frameBounds = frameBounds;
+
 const MAX_AGGREGATE_POINTS = 512;
 const aggregateGeometry = new THREE.BufferGeometry();
 aggregateGeometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(MAX_AGGREGATE_POINTS * 3), 3));
+aggregateGeometry.setAttribute("color", new THREE.BufferAttribute(new Float32Array(MAX_AGGREGATE_POINTS * 3), 3));
 aggregateGeometry.setDrawRange(0, 0);
-const aggregatePoints = new THREE.Points(aggregateGeometry, new THREE.PointsMaterial({
-  color: 0xffe9a8, size: 5, sizeAttenuation: false, transparent: true, opacity: 0.9, depthWrite: false,
-}));
+const aggregateMaterial = new THREE.PointsMaterial({
+  size: 6, sizeAttenuation: false, transparent: true, opacity: 0,
+  depthWrite: false, vertexColors: true,
+});
+const aggregatePoints = new THREE.Points(aggregateGeometry, aggregateMaterial);
 aggregatePoints.frustumCulled = false;
 aggregatePoints.visible = false;
+/** Cor do ponto agregado por estado (§5: pontos coloridos por estado). */
+const AGGREGATE_STATE_COLORS: Record<string, THREE.Color> = {
+  walking: new THREE.Color(0xffd54f),
+  working: new THREE.Color(0x69f0ae),
+  building: new THREE.Color(0xffb74d),
+  studying: new THREE.Color(0x64b5f6),
+  waiting: new THREE.Color(0xf48fb1),
+  shopping: new THREE.Color(0xce93d8),
+  leisure: new THREE.Color(0x4db6ac),
+  socializing: new THREE.Color(0xfff176),
+  eating: new THREE.Color(0xaed581),
+  idle: new THREE.Color(0x90caf9),
+  sleeping: new THREE.Color(0x9fa8da),
+};
 
 // Clima visual (RF-31, v0.26.0): chuva em pontos caindo sobre a cidade e
 // neblina que encurta o far fog — derivados do dia+seed (shared/weather.ts),
@@ -118,43 +232,67 @@ rainPoints.frustumCulled = false;
 rainPoints.visible = false;
 let lastRainFrameMs = performance.now();
 
+/** Neblina a partir da distância real da câmera (~54 m do alvo): a
+ *  fórmula antiga (viewSize×1,4) engolia a cena no zoom de pessoa. */
+function fogRangeFor(viewSize: number): { near: number; far: number } {
+  const cameraDistance = Math.hypot(CAMERA_HORIZONTAL_M, CAMERA_HEIGHT_M);
+  return {
+    near: (cameraDistance + viewSize * 1.2) * weatherFogFactor,
+    far: (cameraDistance + viewSize * 4 + 80) * weatherFogFactor,
+  };
+}
+
 function applyView() {
-  viewSize = clampViewSize(viewSize);
   const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+  mapCamera.setAspect(aspect);
+  const { target, viewSize, azimuthDeg } = mapCamera;
   camera.left = -viewSize * aspect;
   camera.right = viewSize * aspect;
   camera.top = viewSize;
   camera.bottom = -viewSize;
   camera.updateProjectionMatrix();
-  viewTarget.x = Math.max(-ISLAND_WIDTH_UNITS / 2, Math.min(ISLAND_WIDTH_UNITS / 2, viewTarget.x));
-  viewTarget.z = Math.max(-ISLAND_DEPTH_UNITS / 2, Math.min(ISLAND_DEPTH_UNITS / 2, viewTarget.z));
-  camera.position.copy(viewTarget).add(CAMERA_OFFSET);
-  camera.lookAt(viewTarget);
-  const aggregate = zoomLevelForViewSize(viewSize).aggregate;
-  aggregatePoints.visible = aggregate && !selectedFactory;
-  for (const visual of cityWorkers.values()) {
-    if (aggregate) visual.group.visible = false;
-  }
+  const { toward } = groundBasis(azimuthDeg);
+  camera.position.set(
+    target.x + toward.x * CAMERA_HORIZONTAL_M,
+    CAMERA_HEIGHT_M,
+    target.z + toward.z * CAMERA_HORIZONTAL_M,
+  );
+  camera.lookAt(target.x, 0, target.z);
+  // Fade cruzado ponto↔corpo: os pontos assumem conforme os corpos somem.
+  aggregateMaterial.opacity = Math.max((1 - currentBodyFade) * 0.95, 0.85);
+  aggregateMaterial.size = Math.max(3, Math.min(7, viewSize * 0.16));
+  aggregatePoints.visible = !selectedFactory;
   if (cityScene.fog instanceof THREE.Fog) {
-    cityScene.fog.near = viewSize * 1.4 * weatherFogFactor;
-    cityScene.fog.far = (viewSize * 3 + 80) * weatherFogFactor;
+    const fog = fogRangeFor(viewSize);
+    cityScene.fog.near = fog.near;
+    cityScene.fog.far = fog.far;
   }
-  // RF-32 (v0.41.0): a distância de detalhe segue o zoom — afastou além do
-  // limite da qualidade, o detalhe some sem recriar a cena.
-  applyDetailDistance(cityScene, viewOptions.quality, viewSize, viewOptions.showDetail);
+  // LOD de detalhe por chunk (Fase L): detalhe fundido só perto do foco.
+  applyDetailFade(cityScene, currentDetailFade, target, viewSize * 2.4 + 70);
+  // Frustum de sombra seguindo a vista/zoom (Fase K).
+  updateSunShadow(target, viewSize, aspect);
+  setTextIfChanged(zoomLabel,
+    `${mapCamera.level.label} · ${formatDistance(viewWidthMeters(viewSize, aspect))}`);
+  const scale = scaleBarFor(viewSize, canvas.clientHeight || window.innerHeight);
+  const width = `${scale.widthPx}px`;
+  if (scaleBarLine.style.width !== width) scaleBarLine.style.width = width;
+  setTextIfChanged(scaleBarLabel, `0—${scale.meters} m`);
+  minimap?.draw({
+    target, viewSize, aspect, azimuthDeg,
+    bounds: mapCamera.bounds, followedId: followedResidentId,
+  }, world);
 }
 
+/** "Ver cidade inteira" (botão, 0 ou Home): voo até enquadrar o núcleo
+ *  urbano atual, que cresce com a cidade. Solta o seguir. */
 function resetView() {
-  followedResidentId = undefined;
-  followBoat = false;
-  updateFollowButton();
-  viewTarget.set(0, 0, 0);
-  viewSize = window.innerWidth < 700 ? 22 : 18.5;
-  applyView();
+  stopFollow();
+  if (selectedFactory) leaveFactory();
+  mapCamera.flyToCity();
 }
 
-// Opções visuais do observador (RF-32, v0.17.0): preferência da tela guardada
-// no localStorage — nunca no save. Qualidade mexe em pixel ratio/sombras;
+// Opções visuais do observador: preferência da tela guardada no
+// localStorage — nunca no save. Qualidade mexe em pixel ratio/sombras;
 // camadas ligam/desligam nomes, recursos e detalhe sem recriar a cena.
 const VIEW_OPTIONS_STORAGE_KEY = "cidade-menor:view-options:v1";
 function loadViewOptions(): ViewOptions {
@@ -167,18 +305,27 @@ function loadViewOptions(): ViewOptions {
 }
 let viewOptions: ViewOptions = loadViewOptions();
 let followedResidentId: string | undefined;
-// Seguir veículo (RF-32, v0.49.0): a câmera acompanha o barco de comércio.
-let followBoat = false;
+/** Arrastar/WASD/minimapa pausa o seguir (com aviso + "voltar a seguir"). */
+let followPaused = false;
 let photoMode = false;
-// Inspetor de pessoa (Fase F, §9.3): a pessoa inspecionada fica fixada no
-// topo do painel com casa, trabalho, habilidades, dinheiro e o motivo da
-// decisão atual — sem precisar caçar na lista.
-let inspectedResidentId: string | undefined;
-// Busca e filtros (Fase F, §9.3): vivem fora do painel redesenhado (o
-// `#details` é reescrito a cada sincronização e um input lá dentro perderia
-// o foco a cada 250 ms) — o estado fica aqui e o `renderDetails` lê.
-let residentSearch = "";
-let residentFilter = "todos";
+
+// Estado do HUD da Fase H: um painel sob demanda por vez, seleção do
+// inspetor mínimo, filtro de destaque no mapa e filtro de eventos.
+type PanelKind = "dashboard" | "search" | "layers" | "options" | "inspector";
+let openPanelKind: PanelKind | undefined;
+let selection: Selection | undefined;
+let eventFilter: EventKind | "todos" = "todos";
+let eventsExpanded = false;
+let mapFilter: MapFilter | undefined;
+let searchQuery = urlParams.get("q") ?? "";
+const series = new ClientSeries();
+let lastPanelHtml = "";
+let inspectorRenderedKey = "";
+/** Casa que a obra selecionada vai entregar (para converter na entrega). */
+let selectedProjectHouseId: string | undefined;
+let lastPanelRenderAt = 0;
+let lastEventsHtml = "";
+let lastLegendHtml = "";
 
 function applyShadowsToScene(scene: THREE.Scene, enabled: boolean) {
   scene.traverse((object) => {
@@ -191,15 +338,17 @@ function applyShadowsToScene(scene: THREE.Scene, enabled: boolean) {
   });
 }
 
-// Tema de luz (RF-32, v0.48.0; transição gradual v0.51.0): resolve a escolha
-// do observador para a hora simulada atual (sem mundo, meio-dia) e aplica a
-// paleta na cena — no automático a paleta já vem mesclada com a transição
-// gradual ao redor dos limites do relógio. `syncWorld` reaplica a cada
-// sincronização, então o automático acompanha o relógio sem precisar de
-// temporizador próprio.
 function applyThemeNow() {
   const hour = world ? world.minuteOfDay / 60 : 12;
   applyTheme(cityScene, resolveThemePalette(viewOptions.theme, hour));
+}
+
+function renderLegend() {
+  const html = legendHtml(viewOptions);
+  if (html === lastLegendHtml) return;
+  lastLegendHtml = html;
+  morphHtml(legend, html);
+  legend.hidden = html === "";
 }
 
 function applyViewOptions() {
@@ -212,22 +361,13 @@ function applyViewOptions() {
   applyThemeNow();
   applyViewLayers(cityScene, viewOptions);
   if (interiorScene) applyViewLayers(interiorScene, viewOptions);
-  // RF-32 (v0.42.0): marcadores de obras/alertas seguem o save e a camada.
   if (world) applyHouseAlerts(world.houses ?? [], viewOptions);
-  // RF-32 (v0.32.0): a qualidade também poda a vegetação do entorno.
   applyVegetationDensity(viewOptions.quality);
-  qualitySelect.value = viewOptions.quality;
-  themeSelect.value = viewOptions.theme;
-  namesCheckbox.checked = viewOptions.showNames;
-  resourcesCheckbox.checked = viewOptions.showResources;
-  detailCheckbox.checked = viewOptions.showDetail;
-  landUseCheckbox.checked = viewOptions.showLandUse;
-  transportCheckbox.checked = viewOptions.showTransport;
-  landPriceCheckbox.checked = viewOptions.showLandPrice;
-  worksCheckbox.checked = viewOptions.showWorks;
-  alertsCheckbox.checked = viewOptions.showAlerts;
-  shortageCheckbox.checked = viewOptions.showShortage;
-  housingDemandCheckbox.checked = viewOptions.showHousingDemand;
+  document.body.classList.toggle("ui-compacto", viewOptions.uiScale === "compacto");
+  document.body.classList.toggle("ui-grande", viewOptions.uiScale === "grande");
+  document.body.classList.toggle("reduce-motion", viewOptions.reduceMotion);
+  mapCamera.reduceMotion = viewOptions.reduceMotion;
+  renderLegend();
   try {
     window.localStorage.setItem(VIEW_OPTIONS_STORAGE_KEY, JSON.stringify(viewOptions));
   } catch {
@@ -236,45 +376,111 @@ function applyViewOptions() {
   resize();
 }
 
-function updateFollowButton() {
-  followStopButton.hidden = !followedResidentId && !followBoat;
+/** Artigo do nome do lugar para o selo "dentro da padaria" (§4.2). */
+function insideLabelFor(name: string): string {
+  const feminine = ["Padaria", "Oficina", "Escola", "Usina", "Fazenda", "Mata", "Pedreira"];
+  const masculine = ["Mercado", "Posto"];
+  if (feminine.some((word) => name.startsWith(word))) return `dentro da ${name}`;
+  if (masculine.some((word) => name.startsWith(word))) return `dentro do ${name}`;
+  return `dentro de ${name}`;
 }
 
-// Focar prédio (RF-32, v0.41.0): sai do interior se estiver dentro de uma
-// fábrica, solta o seguir pessoa e leva a câmera ao centro do lugar com a
-// vista fechada no tamanho do prédio.
-function focusPlace(kind: FocusPlaceKind, x: number, z: number) {
-  if (selectedFactory) leaveFactory();
+/** Onde a pessoa seguida está quando some da rua: rótulo real do lugar
+ *  e a porta onde a câmera espera por ela. Undefined = está fora. */
+function insideInfoFor(resident: Resident): { label: string; door: GroundPoint } | undefined {
+  if (resident.location === "city" || resident.location === "plaza") return undefined;
+  if (resident.location === "home") {
+    const lot = houseLotById(resident.homeId);
+    return { label: "dentro de casa", door: lot ? houseDoor(lot) : resident.position };
+  }
+  const layout = resident.insideId ? factoryLayoutById.get(resident.insideId) : undefined;
+  if (layout) return { label: insideLabelFor(layout.name), door: factoryDoor(layout) };
+  const building = world?.growth?.buildings?.find((entry) => entry.id === resident.insideId);
+  if (building) {
+    const lot = lotById(building.lotId);
+    return {
+      label: insideLabelFor(building.name),
+      door: lot ? houseDoor(lot) : resident.position,
+    };
+  }
+  if (resident.location === "school") {
+    return { label: insideLabelFor("Escola"), door: schoolDoor() };
+  }
+  return { label: "dentro de um prédio", door: resident.position };
+}
+
+/** Selo de seguir perto do foco: quem, onde (se dentro de um prédio) e
+ *  o botão de voltar quando o arrasto pausou o acompanhamento. */
+function updateFollowChip() {
+  const followed = followedResidentId
+    ? worldIndex.residentById.get(followedResidentId)
+    : undefined;
+  followChip.hidden = !followedResidentId || !followed;
+  if (!followed) return;
+  const inside = insideInfoFor(followed);
+  setTextIfChanged(followLabel, followPaused
+    ? `Seguir ${followed.name} pausado${inside ? ` · ${inside.label}` : ""}`
+    : `Seguindo ${followed.name}${inside ? ` · ${inside.label}` : ""}`);
+  followResumeButton.hidden = !followPaused;
+  followStopButton.setAttribute("aria-label", `Parar de seguir ${followed.name}`);
+}
+
+function stopFollow() {
   followedResidentId = undefined;
-  followBoat = false;
-  updateFollowButton();
+  followPaused = false;
+  updateFollowChip();
+}
+
+/** Arrastar/WASD/minimapa pausa o seguir — nunca cancela em silêncio. */
+function pauseFollow() {
+  if (!followedResidentId || followPaused) return;
+  followPaused = true;
+  updateFollowChip();
+}
+
+// Voo suave até um alvo (busca, cartão, evento, foco): sai do interior
+// e, salvo pedido contrário, solta o seguir de forma previsível.
+function flyTo(x: number, z: number, targetViewSize: number, keepFollow = false) {
+  if (selectedFactory) leaveFactory();
+  if (!keepFollow) stopFollow();
+  mapCamera.flyTo(x, z, targetViewSize);
+}
+
+function focusPlace(kind: FocusPlaceKind, x: number, z: number) {
   const target = focusTargetForPlace({ kind, x, z });
-  viewTarget.set(target.x, 0, target.z);
-  viewSize = clampViewSize(target.viewSize);
-  applyView();
+  flyTo(target.x, target.z, target.viewSize);
 }
 
 function setPhotoMode(on: boolean) {
   photoMode = on;
+  if (on) closePanel();
   document.body.classList.toggle("photo-mode", on);
   photoExitButton.hidden = !on;
 }
 
 let cityScene = createCity();
 let citySeed: number | undefined;
+/** Assinatura da grade de lotes aplicada (Fase J): obra renomeia lote
+ *  no servidor e a grade atual vem em `layoutLots` no transporte. */
+let layoutSignature = "";
 let activeScene: THREE.Scene = cityScene;
 let selectedFactory: FactoryLayout | undefined;
 let interiorScene: THREE.Scene | undefined;
 let interiorWorkers = new THREE.Group();
 let world: WorldState | undefined;
+// Índices id → entidade (Fase G, §7.2.2): reconstruídos 1× por sincronização.
+let worldIndex: WorldIndex = buildWorldIndex({
+  residents: [], houses: [], factories: [],
+} as unknown as WorldState);
+const factoryLayoutById = new Map<string, FactoryLayout>(
+  cityLayout.factories.map((factory) => [factory.id, factory]),
+);
 let lastInteriorRefresh = 0;
 
 const cityWorkers = new Map<string, WorkerVisual>();
 const interiorWorkerVisuals = new Map<string, WorkerVisual>();
 /** Fade de porta (Fase B, v1.0.0): ao entrar/sair de um edifício, o boneco
- *  some/aparece com um fade curto na porta (~400 ms) em vez de sumir de
- *  repente. `entering` = sumindo para dentro; `wasOutside` guarda o estado
- *  anterior para detectar a travessia da porta a cada sincronização. */
+ *  some/aparece com um fade curto na porta (~400 ms). */
 const doorFades = new Map<string, { start: number; entering: boolean }>();
 const wasOutside = new Map<string, boolean>();
 const DOOR_FADE_MS = 400;
@@ -284,7 +490,6 @@ interface PositionSample {
   state: Resident["state"];
   location: Resident["location"];
 }
-
 const positionSamples = new Map<string, PositionSample[]>();
 const INTERPOLATION_DELAY_MS = 650;
 
@@ -293,7 +498,6 @@ function pushPositionSample(key: string, resident: Resident) {
   const samples = positionSamples.get(key) ?? [];
   const position = new THREE.Vector3(resident.position.x, 0, resident.position.z);
   const previous = samples[samples.length - 1];
-  // Teleporte real de cena (porta/casa/fábrica): limpa o histórico para não deslizar pelo mapa.
   if (previous && (previous.location !== resident.location || previous.position.distanceTo(position) > 3)) {
     samples.length = 0;
   }
@@ -325,19 +529,38 @@ function samplePosition(key: string, renderTime: number) {
   return { position: latest.position, moving: latest.state === "walking", state: latest.state };
 }
 
-/** Modo de animação da Fase E a partir do estado da simulação. */
-function animationModeForState(state: Resident["state"], thought = ""): "parado" | "andar" | "carregar" | "trabalhar" | "cansado" {
-  if (state === "walking") return thought.startsWith("voltando com") ? "carregar" : "andar";
+/** Modo de animação a partir do estado da simulação (Fase K: carga
+ *  registrada manda no modo, não só o pensamento). */
+function animationModeForState(
+  state: Resident["state"], thought = "", carrying = false,
+): "parado" | "andar" | "carregar" | "trabalhar" | "cansado" {
+  if (state === "walking") {
+    return carrying || thought.startsWith("voltando com") ? "carregar" : "andar";
+  }
   if (state === "working" || state === "building" || state === "studying") return "trabalhar";
   return "parado";
+}
+
+/** Gesto do ofício pelo local (Fase K, §6.2): assar na padaria, vender
+ *  no mercado, ensinar na escola, cuidar no posto, colher na fazenda. */
+function gestureForResident(resident: Resident): WorkGesture | undefined {
+  if (resident.state === "building") return "martelar";
+  if (resident.state === "studying") return "geral";
+  switch (resident.jobFactoryId) {
+    case "padaria": return "assar";
+    case "mercado": return "vender";
+    case "escola": return "ensinar";
+    case "posto": return "cuidar";
+    case "fazenda": return "colher";
+    case "mata": case "pedreira": return "colher";
+    case "usina": case "oficina": return "operar";
+    default: return undefined;
+  }
 }
 
 function ensureWorker(map: Map<string, WorkerVisual>, resident: Resident, parent: THREE.Object3D) {
   let visual = map.get(resident.id);
   if (!visual) {
-    // Fase E: boneco articulado com proporções por idade e profissão
-    // (o gesto de trabalho vem da profissão); a herança de traços dos
-    // pais chega na aparência quando o filho nasce (shared/life.ts).
     visual = createWorker(resident.color, resident.name, resident.appearance ?? appearanceForId(resident.id), resident.outfit,
       { ageYears: resident.ageYears, profession: resident.profession });
     visual.group.position.set(resident.position.x, 0, resident.position.z);
@@ -348,8 +571,10 @@ function ensureWorker(map: Map<string, WorkerVisual>, resident: Resident, parent
   visual.setSenior(resident.ageYears >= 60);
   visual.setOutfit(resident.outfit.top, resident.outfit.bottom, resident.outfit.shoes);
   visual.setOutfitFull(resident.outfit);
-  visual.setAnimationState(animationModeForState(resident.state, resident.thought),
-    { tired: resident.needs.energy < 30, profession: resident.profession });
+  visual.setAnimationState(
+    animationModeForState(resident.state, resident.thought, Boolean(resident.carrying)),
+    { tired: resident.needs.energy < 30, profession: resident.profession, gesture: gestureForResident(resident) });
+  visual.setCarrying(resident.carrying?.item);
   return visual;
 }
 
@@ -359,366 +584,342 @@ function formatTime(minuteOfDay: number) {
   return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 }
 
-function inventoryText(factory: Factory) {
-  return (Object.entries(factory.inventory) as [ItemId, number][])
-    .filter(([, amount]) => amount > 0)
-    .map(([item, amount]) => `${itemNames[item]} ${amount}`)
-    .join(" · ") || "estoque vazio";
+// Marcadores do filtro de destaque (§4.4) e anel de seleção: pool de
+// octaedros sobre quem se encaixa no filtro (um filtro por vez) e um
+// anel no chão sob o selecionado. Posições atualizadas em animate().
+const MAX_FILTER_MARKERS = 64;
+const markerGroup = new THREE.Group();
+const markerGeometry = new THREE.OctahedronGeometry(0.55);
+const markerMaterial = new THREE.MeshBasicMaterial({ color: 0xf2d492, depthTest: false, transparent: true, opacity: 0.95 });
+const filterMarkers: THREE.Mesh[] = [];
+for (let i = 0; i < MAX_FILTER_MARKERS; i += 1) {
+  const marker = new THREE.Mesh(markerGeometry, markerMaterial);
+  marker.visible = false;
+  marker.renderOrder = 10;
+  markerGroup.add(marker);
+  filterMarkers.push(marker);
 }
+const selectionRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.94, 1.0, 48),
+  new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.9, side: THREE.DoubleSide }),
+);
+selectionRing.rotation.x = -Math.PI / 2;
+selectionRing.position.y = 0.06;
+selectionRing.renderOrder = 9;
+selectionRing.visible = false;
+markerGroup.add(selectionRing);
+cityScene.add(markerGroup);
+let filterResidentIds: string[] = [];
 
-function renderDetails() {
-  if (!world) return;
-  const aliveResidents = world.residents.filter((resident) => resident.alive);
-  const averageHappiness = aliveResidents.length
-    ? Math.round(aliveResidents.reduce((sum, resident) => sum + resident.happiness, 0) / aliveResidents.length)
-    : 0;
-  const childCount = aliveResidents.filter((resident) => resident.ageYears < 16).length;
-  const studentCount = aliveResidents.filter((resident) => resident.educationLevel === "fundamental" || resident.educationLevel === "medio").length;
-  const studyingSchoolNow = aliveResidents.filter((resident) => resident.state === "studying" && resident.location === "school").length;
-  const unemployedCount = aliveResidents.filter((resident) => canWork(resident.ageYears) && resident.jobFactoryId === "").length;
-  const openSlots = world.factories.reduce((total, factory) => {
-    const staff = aliveResidents.filter((resident) => resident.jobFactoryId === factory.id
-      && meetsProfessionRequirement(resident.profession, factory.requiredProfession)).length;
-    return total + Math.max(0, factory.machines.length - staff);
-  }, 0);
-  const educationLabel = (level: Resident["educationLevel"]) =>
-    level === "concluido" ? "estudos concluídos" : level === "medio" ? "ensino médio" : level === "fundamental" ? "ensino fundamental" : "sem escola ainda";
-  const higherLabel = (resident: Resident) => {
-    if (isHigherEdCompleted(resident.higherTrack, resident.higherDays)) {
-      return resident.higherTrack === "tecnico" ? "curso técnico concluído" : "faculdade concluída";
-    }
-    if (isEnrolledHigherEd(resident)) {
-      return resident.higherTrack === "tecnico" ? "cursando técnico" : "cursando faculdade";
-    }
-    return "";
-  };
-  const deathCount = world.residents.length - aliveResidents.length;
-  const householdCount = new Set(aliveResidents.map((resident) => resident.homeId)).size;
-  const movedOutCount = aliveResidents.filter((resident) => resident.movedOutDay !== undefined).length;
-  const wornOutfitCount = aliveResidents.filter((resident) => outfitNeedsReplacement(resident.outfit)).length;
-  const employedResidents = aliveResidents.filter((resident) => resident.jobFactoryId !== "");
-  const averagePerformance = employedResidents.length
-    ? Math.round(employedResidents.reduce((sum, resident) => sum + resident.performance, 0) / employedResidents.length)
-    : 0;
-  const warnedCount = employedResidents.filter((resident) => resident.performanceWarnings > 0).length;
-  const coupleCount = aliveResidents.filter((resident) => resident.partnerId).length / 2;
-  // Conservação das moradias (v0.21.0): condição média e casas pedindo reforma.
-  const houseRecords = world.houses ?? [];
-  // Obra por etapas (v0.27.0): canteiro não entra na média de condição.
-  const builtHouseRecords = houseRecords.filter((house) => (house.constructionProgress ?? 100) >= 100);
-  const underConstructionHouses = houseRecords.filter((house) => (house.constructionProgress ?? 100) < 100);
-  const averageHouseCondition = builtHouseRecords.length
-    ? Math.round(builtHouseRecords.reduce((sum, house) => sum + house.condition, 0) / builtHouseRecords.length)
-    : 0;
-  const housesNeedingRenovation = builtHouseRecords.filter((house) => house.condition <= RENOVATION_THRESHOLD).length;
-  const totalRenovations = houseRecords.reduce((sum, house) => sum + house.renovations, 0);
-  // Reforma com material e mão de obra (v0.34.0): casas com obra em andamento.
-  const housesUnderRenovation = houseRecords.filter(
-    (house) => (house.renovationStartedDay ?? 0) > 0 && (house.renovationProgress ?? 100) < 100,
-  );
-  // Aluguel mensal (v0.22.0): soma das cobranças do mês e o atraso total.
-  // Compra (v0.23.0): casa própria sai da soma do aluguel.
-  const ownedHouses = houseRecords.filter((house) => house.ownerId);
-  // Financiamento e valorização (v0.37.0): valor de mercado das casas prontas
-  // e o que ainda falta pagar dos financiamentos ativos.
-  const financedHouses = houseRecords.filter((house) => (house.installmentsLeft ?? 0) > 0 && house.ownerId);
-  const financedRemainingTotal = houseRecords.reduce((sum, house) => sum + (house.financedTotal ?? 0), 0);
-  const marketValueTotal = builtHouseRecords.reduce((sum, house) => sum + houseMarketValue(world!.seed, house), 0);
-  // Casas novas (v0.24.0): construídas em lote futuro e lotes ainda livres.
-  const newlyBuiltHouses = houseRecords.filter((house) => house.builtDay > 0);
-  const freeLots = emptyLots().length - newlyBuiltHouses.length - underConstructionHouses.length;
-  const constructionTotal = newlyBuiltHouses.reduce((sum, house) => sum + house.constructionCost, 0);
-  const monthlyRentTotal = houseRecords.reduce((sum, house) => sum + (house.ownerId ? 0 : monthlyRentFor(house.condition, house.floors ?? 1)), 0);
-  const condoArrearsTotal = houseRecords.reduce((sum, house) => sum + (house.condoArrears ?? 0), 0);
-  const condoFeePaidTotal = houseRecords.reduce((sum, house) => sum + (house.condoFeePaidTotal ?? 0), 0);
-  const rentArrearsTotal = houseRecords.reduce((sum, house) => sum + house.rentArrears, 0);
-  const housesInArrears = houseRecords.filter((house) => house.rentArrears > 0).length;
-  const houseText = (resident: Resident) => {
-    const house = houseRecords.find((item) => item.id === resident.homeId);
-    if (!house) return "";
-    const arrears = house.rentArrears > 0 ? ` · aluguel em atraso R$ ${house.rentArrears}` : "";
-    const condoArrears = (house.condoArrears ?? 0) > 0 ? ` · taxa de condomínio em atraso R$ ${house.condoArrears}` : "";
-    const ownerName = house.ownerId ? world!.residents.find((item) => item.id === house.ownerId)?.name : undefined;
-    const ownText = house.ownerId
-      ? ` · ${house.kind === "village" ? "casinha própria" : house.kind === "condominium" ? "unidade própria" : "casa própria"}${ownerName ? ` de ${ownerName}` : ""}${house.boughtDay ? ` (comprada dia ${house.boughtDay} por R$ ${house.purchaseTotal})` : ""}`
-      : "";
-    // Financiamento e valorização (v0.37.0): valor de mercado da casa e, se
-    // financiada, as parcelas que faltam e o atraso das parcelas.
-    const valueText = ` · valor R$ ${houseMarketValue(world!.seed, house)}`;
-    const financingText = (house.installmentsLeft ?? 0) > 0 && house.ownerId
-      ? ` · financiamento: ${(house.installmentsLeft ?? 0)} parcela(s) de R$ ${house.monthlyInstallment ?? 0}/mês (falta R$ ${house.financedTotal ?? 0})${(house.financingArrears ?? 0) > 0 ? ` · atraso R$ ${house.financingArrears}` : ""}`
-      : "";
-    const builtText = house.builtDay > 0 ? ` · construída no dia ${house.builtDay} (obra R$ ${house.constructionCost})` : "";
-    const floorsText = (house.floors ?? 1) > 1 ? ` · prédio de ${house.floors} andares` : "";
-    const condoText = house.kind === "condominium" ? ` · taxa de condomínio R$ ${CONDO_FEE_PER_MONTH}/mês` : "";
-    const label = house.id.startsWith("predio-") ? `prédio ${house.id.replace("predio-", "")}` : house.id.startsWith("vila-") ? `casinha vila ${house.id.replace("vila-", "")}` : house.id.startsWith("cond-") ? `unidade condomínio ${house.id.replace("cond-", "")}` : `casa ${house.id.replace("casa-", "")}`;
-    return ` · ${label} ${Math.round(house.condition)} (${houseBandFor(house.condition)})${floorsText}${ownText}${valueText}${financingText}${arrears}${condoArrears}${condoText}${builtText}`;
-  };
-  const singleAdultCount = aliveResidents.filter((resident) => resident.ageYears >= 18 && !resident.partnerId).length;
-  const parentName = (id: string) => world!.residents.find((resident) => resident.id === id)?.name ?? "?";
-  // Candidatura/prova (v14): texto do desempregado com a última prova e a espera.
-  const examText = (resident: Resident) => {
-    if (resident.jobFactoryId !== "" || !canWork(resident.ageYears)) return "";
-    if (world!.day < resident.examCooldownUntilDay) {
-      const factoryName = world!.factories.find((item) => item.id === resident.lastExamFactoryId)?.name;
-      return ` · reprovou na prova${factoryName ? ` da ${factoryName}` : ""} (${resident.lastExamScore}/100) — nova candidatura no dia ${resident.examCooldownUntilDay}`;
-    }
-    if (resident.lastExamScore > 0) {
-      const factoryName = world!.factories.find((item) => item.id === resident.lastExamFactoryId)?.name;
-      return ` · última prova ${resident.lastExamScore}/100${factoryName ? ` na ${factoryName}` : ""} (${resident.examAttempts} tentativa(s))`;
-    }
-    return "";
-  };
-  const examCooldownCount = aliveResidents.filter(
-    (resident) => resident.jobFactoryId === "" && canWork(resident.ageYears) && world!.day < resident.examCooldownUntilDay,
-  ).length;
-  // Pedreiro formal (v0.39.0): ofício reconhecido após 3 reformas concluídas.
-  const formalBuilderCount = aliveResidents.filter((resident) => resident.profession === "pedreiro").length;
-  // Venda de casa própria (v0.38.0): casas vendidas e valor realizado —
-  // conta todo mundo, inclusive quem já morreu, para o total não sumir.
-  const totalHousesSold = world!.residents.reduce((sum, resident) => sum + (resident.housesSold ?? 0), 0);
-  const totalSaleValue = world!.residents.reduce((sum, resident) => sum + (resident.saleTotal ?? 0), 0);
-  const saleText = (resident: Resident) => (resident.housesSold ?? 0) > 0
-    ? ` · vendeu ${resident.housesSold} casa(s) (R$ ${resident.saleTotal ?? 0} realizados)`
-    : "";
-  // Segunda e terceira moradia (v0.40.0/v0.64.0): quem tem 2+ casas
-  // (própria + investimento) e quanto de aluguel já recebeu dos
-  // inquilinos das casas de investimento.
-  const ownedCountByResident = new Map<string, number>();
-  for (const house of houseRecords) {
-    if (house.ownerId) ownedCountByResident.set(house.ownerId, (ownedCountByResident.get(house.ownerId) ?? 0) + 1);
+function refreshFilterMarkers() {
+  if (!world || !mapFilter) {
+    filterResidentIds = [];
+    filterChip.hidden = true;
+    return;
   }
-  const secondHomeOwners = [...ownedCountByResident.values()].filter((count) => count >= 2).length;
-  const thirdHomeOwners = [...ownedCountByResident.values()].filter((count) => count >= 3).length;
-  const totalRentalIncome = world!.residents.reduce((sum, resident) => sum + (resident.rentalIncomeTotal ?? 0), 0);
-  const secondHomeText = (resident: Resident) => {
-    const owned = ownedCountByResident.get(resident.id) ?? 0;
-    const income = resident.rentalIncomeTotal ?? 0;
-    if (owned >= 2) return ` · dono(a) de ${owned} casas (${owned - 1} investimento${owned > 2 ? "s" : ""})${income > 0 ? ` · já recebeu R$ ${income} de aluguel` : ""}`;
-    if (income > 0) return ` · já recebeu R$ ${income} de aluguel (segunda moradia vendida)`;
-    return "";
-  };
-  const builderText = (resident: Resident) => {
-    const buildingNow = world!.houses?.some(
-      (house) => (house.renovationBuilderId ?? null) === resident.id
-        && (house.renovationStartedDay ?? 0) > 0 && (house.renovationProgress ?? 100) < 100,
-    );
-    // Pedreiro formal (v0.39.0): profissão reconhecida após 3 reformas.
-    if (resident.profession === "pedreiro") {
-      return ` · pedreiro(a) formal · ${resident.builderRenovations} reforma(s) feita(s)${buildingNow ? " (em obra agora)" : ""}`;
-    }
-    if (resident.builderRenovations > 0) {
-      return ` · pedreiro: ${resident.builderRenovations} reforma(s) feita(s)${buildingNow ? " (em obra agora)" : ""}`;
-    }
-    return buildingNow ? " · pedreiro em obra agora" : "";
-  };
-  // Roupa (correção pós-revisão da Fase F): o conjunto do save antigo
-  // não tem os campos do kit (topKind/bottomKind/coat/hat/pattern) — sem
-  // eles o HUD mostrava `undefined/undefined + ...`. Sem dado completo,
-  // o campo some em vez de mentir; o servidor já normaliza na migração,
-  // então este guarda só cobre save servido sem migrar.
-  const outfitText = (resident: Resident) => {
-    const outfit = resident.outfit;
-    if (!outfit || !outfit.topKind || !outfit.bottomKind || !outfit.style || !outfit.quality) return "";
-    return ` · roupa ${OUTFIT_STYLE_LABELS[outfit.style]} (${outfit.quality} · ${outfit.topKind}/${outfit.bottomKind}${outfit.coat && outfit.coat !== "nenhum" ? ` + ${outfit.coat}` : ""}${outfit.hat && outfit.hat !== "nenhum" ? ` + ${outfit.hat}` : ""}${outfit.pattern && outfit.pattern !== "liso" ? ` · ${outfit.pattern}` : ""})${outfitNeedsReplacement(outfit) ? " · gasta" : ""}`;
-  };
-  // Distância casa→trabalho na escala da Fase 0.5 (v0.15.0): metros/km + tempo a pé.
-  const commuteText = (resident: Resident) => {
-    if (!resident.jobFactoryId) return "";
-    const house = houseLotById(resident.homeId);
-    const factoryLayout = cityLayout.factories.find((item) => item.id === resident.jobFactoryId);
-    if (!house || !factoryLayout) return "";
-    const from = homeDoor(house);
-    const to = factoryDoor(factoryLayout);
-    return ` · casa→trabalho ${formatDistance(distanceMeters(from, to))} (~${walkingMinutesBetween(from, to)} min a pé)`;
-  };
-  const factory = selectedFactory
-    ? world.factories.find((item) => item.id === selectedFactory!.id)
-    : world.factories.find((item) => item.id === "sua-fabrica");
-  // Barco de comércio (Fase 7, v0.49.0): posição pura do dia flutuante —
-  // o texto do HUD usa a mesma função que move o barco na cena.
-  const boat = boatPositionFor(floatDayFor(world.day, world.minuteOfDay), world.trade);
-  const boatText = `${BOAT_LEG_LABELS[boat.leg]}${boat.leg === "moored" ? "" : ` · ${Math.round(boat.progress * 100)}% da travessia`}${world.trade?.inTransit ? ` · carga: ${world.trade.inTransit.exports.map((lot) => `${lot.units} ${itemNames[lot.item]}`).join(", ") || "nada"} · volta com ${world.trade.inTransit.imports.map((lot) => `${lot.units} ${itemNames[lot.item]}`).join(", ") || "nada"}` : ""}`;
-  const residents = selectedFactory
-    ? aliveResidents.filter((resident) => resident.jobFactoryId === selectedFactory!.id)
-    : (() => {
-      // Busca e filtros (Fase F, §9.3): por nome, ou por situação — sem
-      // busca nem filtro, a lista é os 5 com menos felicidade, como antes.
-      const query = residentSearch.trim().toLowerCase();
-      let list = [...aliveResidents];
-      if (query) list = list.filter((resident) => resident.name.toLowerCase().includes(query));
-      switch (residentFilter) {
-        case "atencao": list = list.filter((resident) => resident.happiness < 40 || resident.health < 40); break;
-        case "desempregados": list = list.filter((resident) => canWork(resident.ageYears) && resident.jobFactoryId === ""); break;
-        case "trabalhando": list = list.filter((resident) => resident.state === "working"); break;
-        case "dormindo": list = list.filter((resident) => resident.state === "sleeping"); break;
-        case "estudando": list = list.filter((resident) => resident.state === "studying"); break;
-        case "carregando": list = list.filter((resident) => resident.carrying !== undefined); break;
-        default: break;
-      }
-      if (query || residentFilter !== "todos") return list.sort((a, b) => a.name.localeCompare(b.name)).slice(0, 10);
-      return list.sort((a, b) => a.happiness - b.happiness).slice(0, 5);
-    })();
-
-  const date = dateFromAbsoluteDay(world.day);
-  details.innerHTML = `
-    <h2>${selectedFactory ? selectedFactory.name : "Resumo da cidade"}</h2>
-    <div>Ano ${date.year} · ${MONTH_NAMES[date.month - 1]} · ${seasonForMonth(date.month)} · dia ${date.dayOfMonth} (${formatTime(world.minuteOfDay)}) · felicidade média ${averageHappiness}</div>
-    ${factory ? `<div><strong>${factory.name}</strong> (exige ${PROFESSION_LABELS[factory.requiredProfession]}+): R$ ${Math.round(factory.money)} · ${factory.status} · reputação ${factory.reputation}/100 (${reputationLabelFor(factory.reputation)}) · receita R$ ${Math.round(factory.revenueTotal)} · despesa R$ ${Math.round(factory.expensesTotal)} · folha R$ ${Math.round(factory.payrollTotal ?? 0)}${world.economy?.shortages.filter((entry) => entry.factoryId === factory.id).map((entry) => ` · parada — falta ${itemNames[entry.item]} desde o dia ${entry.sinceDay} (${entry.cause})`).join("") ?? ""}</div>
-    <div class="muted">${inventoryText(factory)}</div>` : ""}
-    ${(() => {
-      // Inspetor de pessoa (Fase F, §9.3): casa, trabalho, habilidades,
-      // dinheiro e o motivo da decisão atual (pensamento + estado + onde
-      // está) — tudo o que o observador precisa para explicar aquela vida.
-      const inspected = inspectedResidentId
-        ? aliveResidents.find((resident) => resident.id === inspectedResidentId)
-        : undefined;
-      if (!inspected) return "";
-      const jobFactory = world.factories.find((item) => item.id === inspected.jobFactoryId);
-      const skillLabels: Record<string, string> = {
-        "operar-usina": "operar usina", panificacao: "panificação", atendimento: "atendimento",
-        ensino: "ensino", saude: "saúde", vendas: "vendas", estoque: "estoque",
-        alvenaria: "alvenaria", carpintaria: "carpintaria", extracao: "extração",
-        agricultura: "agricultura", culinaria: "culinária", marcenaria: "marcenaria",
-        carregar: "carregar",
-      };
-      const decision = `${inspected.thought} (${inspected.state}${inspected.destination ? ` → ${inspected.destination}` : ""}${inspected.location === "home" ? " · em casa" : inspected.insideId ? ` · dentro de ${inspected.insideId}` : " · na rua"})`;
-      return `<h3>Inspetor — ${inspected.name}</h3>
-      <div>${inspected.ageYears} anos (${stageForAge(inspected.ageYears)}) · saúde ${Math.round(inspected.health)} · felicidade ${inspected.happiness} · energia ${Math.round(inspected.needs.energy)} · fome ${Math.round(inspected.needs.hunger)} · diversão ${Math.round(inspected.needs.fun)} · social ${Math.round(inspected.needs.social)}</div>
-      <div>Dinheiro: R$ ${Math.round(inspected.money)}${inspected.jobFactoryId ? ` · salário R$ ${inspected.wagePerHour}/h` : " · sem emprego"}</div>
-      <div>Decisão atual: ${decision}</div>
-      <div>Casa: ${houseText(inspected).replace(/^ · /, "")}</div>
-      <div>Trabalho: ${jobFactory ? `${jobFactory.name} · turno ${SHIFT_LABELS[inspected.shift]} · ${PROFESSION_LABELS[inspected.profession]} · desempenho ${inspected.performance}/100` : "sem emprego"}${commuteText(inspected)}</div>
-      <div>Habilidades: ${inspected.skills.map((skill) => skillLabels[skill] ?? skill).join(", ") || "nenhuma registrada"} · ${educationLabel(inspected.educationLevel)}${higherLabel(inspected) ? ` · ${higherLabel(inspected)}` : ""}</div>
-      <div><button type="button" data-follow="${inspected.id}">seguir</button> <button type="button" data-inspect-close>fechar inspetor</button></div>`;
-    })()}
-    <h3>${selectedFactory ? "Empregados" : (residentSearch.trim() || residentFilter !== "todos") ? `Pessoas encontradas (${residents.length})` : "Quem precisa de atenção"}</h3>
-    <ul>${residents.map((resident) => `<li><strong>${resident.name}</strong> · ${resident.ageYears} anos (${stageForAge(resident.ageYears)}) · saúde ${Math.round(resident.health)} · felicidade ${resident.happiness} · ${educationLabel(resident.educationLevel)} · ${PROFESSION_LABELS[resident.profession]}${higherLabel(resident) ? ` · ${higherLabel(resident)}` : ""}${builderText(resident)}${saleText(resident)}${secondHomeText(resident)}${canWork(resident.ageYears) && resident.jobFactoryId === "" ? " · desempregado(a)" : ""}${examText(resident)}${resident.jobFactoryId !== "" ? ` · turno ${SHIFT_LABELS[resident.shift]} · desempenho ${resident.performance}/100 (${performanceBandFor(resident.performance)})${resident.performanceWarnings > 0 ? ` · ${resident.performanceWarnings} advertência(s)` : ""} · R$ ${resident.wagePerHour}/h` : ""}${commuteText(resident)}${houseText(resident)}${outfitText(resident)}${resident.carrying ? ` · ${carryingThought(resident.carrying.item, resident.carrying.amount)}${resident.haulTargetId ? ` para ${world!.factories.find((item) => item.id === resident.haulTargetId)?.name ?? resident.haulTargetId}` : ""}` : ""} · ${resident.thought}${resident.parentIds.length ? ` · filho(a) de ${resident.parentIds.map(parentName).join(" e ")}` : ""}${resident.partnerId ? ` · parceiro(a): ${parentName(resident.partnerId)}${resident.relationshipDay !== undefined ? ` (juntos desde o dia ${resident.relationshipDay})` : ""}` : ""}${resident.movedOutDay !== undefined ? ` · saiu da casa dos pais (dia ${resident.movedOutDay})` : ""}<button type="button" data-inspect="${resident.id}">inspecionar</button> <button type="button" data-follow="${resident.id}">seguir</button></li>`).join("")}</ul>
-    <h3>Lugares</h3>
-    <ul>${focusPlaces().map((place) => `<li>${place.label} <button type="button" data-focus-kind="${place.kind}" data-focus-x="${place.x}" data-focus-z="${place.z}">focar</button></li>`).join("")}</ul>
-    <h3>Mundo</h3>
-    <div>Modo observador · seed ${world.seed} · ${aliveResidents.length} pessoas vivas (${childCount} menores de 16 · ${deathCount} mortes registradas) · ${householdCount} moradias ocupadas (${movedOutCount} saíram da casa dos pais) · ${world.procedural.resources.length} pontos de recurso</div>
-    ${world.terrain ? `<div>Ilha: ${world.terrain.islandWidthKm}×${world.terrain.islandDepthKm} km (1 unidade = 1 m) · núcleo ${world.terrain.cityCoreWidthKm}×${world.terrain.cityCoreDepthKm} km em ${TERRAIN_KIND_LABELS[world.terrain.coreKind]} (${world.terrain.coreElevationMeters} m) · ponto mais alto ${world.terrain.maxElevationMeters} m · mar ${world.terrain.seaPercent}% · ${world.terrain.buildablePercent}% construível</div>
-    <div>Rio: ${world.terrain.riverKm.toFixed(1).replace(".", ",")} km da nascente à foz · lago ${world.terrain.lakeKm2.toFixed(1).replace(".", ",")} km² · ${world.terrain.secondaryIsland.name} (${world.terrain.secondaryIsland.widthKm}×${world.terrain.secondaryIsland.depthKm} km, pico ${world.terrain.secondaryIsland.peakMeters} m) a ${world.terrain.secondaryIsland.gapKm} km de mar — travessia de barco ~${travelTimeMinutes(world.terrain.secondaryIsland.gapKm * 1000, "barco")} min</div>
-    <div>Segunda cidade: ${world.secondCity ? `${world.secondCity.name} (${SECOND_CITY_SPECIALIZATION_LABELS[world.secondCity.specialization]}) · fundada no dia ${world.secondCity.foundedDay} por ${world.secondCity.founders.join(", ")} · ${world.secondCity.population} moradores · ${world.secondCity.houses} casa(s) no povoado${(world.secondCity.births ?? 0) > 0 ? ` · ${world.secondCity.births} nascimento(s) no povoado` : ""}${world.secondCity.marketDay !== undefined ? ` · mercado desde o dia ${world.secondCity.marketDay}` : ""}${world.secondCity.schoolDay !== undefined ? ` · escolinha desde o dia ${world.secondCity.schoolDay} (${settlementSchoolQualityFor(world.secondCity.services, world.secondCity.schoolDay)})` : ""}${world.secondCity.services?.includes("festa") ? (() => { const festival = settlementFestivalStatusFor(world.day, world.secondCity.services); return festival.active ? " · festa do povoado hoje! (dias 15 e 16 deste mês)" : ` · próxima festa dia ${festival.nextStartDay} (daqui a ${festival.daysUntilNext} dia(s))`; })() : ""} · ${world.secondCity.migrantsIn} chegada(s) de barco · ${world.secondCity.migrantsOut} saída(s) de barco · prefeito(a) ${world.secondCity.mayorName} desde o dia ${world.secondCity.mayorSinceDay} · ${world.secondCity.electionsHeld} eleição(ões) · tesouraria R$ ${world.secondCity.treasury} (imposto R$ ${monthlyTaxFor(world.secondCity.population)}/mês, manutenção R$ ${monthlyUpkeepFor(world.secondCity.houses)}/mês, R$ ${world.secondCity.taxCollectedTotal} arrecadados) · transição de vocação custa R$ ${specializationTransitionCostFor(world.secondCity.population, world.secondCity.houses)} (base R$ 200 + R$ 10/morador + R$ 20/casa) e leva ${specializationTransitionDurationFor(world.secondCity.population, world.secondCity.houses)} dias (base 24 + 1 dia/5 moradores + 1 dia/casa, teto 60) · conselho com ${councilSizeFor(world.secondCity.population)} vereador(es) · vocação ${SECOND_CITY_SPECIALIZATION_LABELS[world.secondCity.specialization]} desde o dia ${world.secondCity.specializationSinceDay ?? world.secondCity.foundedDay}${(world.secondCity.specializationChanges ?? 0) > 0 ? ` · ${world.secondCity.specializationChanges} mudança(s) de vocação` : ""} · demanda do ciclo: ${topTradeDemandFor(world.secondCity.tradeDemand).points > 0 ? `${SECOND_CITY_SPECIALIZATION_LABELS[topTradeDemandFor(world.secondCity.tradeDemand).specialization]} com ${topTradeDemandFor(world.secondCity.tradeDemand).points} pts` : "ainda sem comércio no ciclo"} · produção regional: ${PRODUCTION_BUILDING_LABELS[world.secondCity.specialization]} · estoque: ${REGIONAL_PRODUCTION_ITEMS.map((item) => `${world?.secondCity?.productionStock?.[item] ?? 0} ${itemNames[item]}`).join(" · ")}${(world.secondCity.salesRevenueTotal ?? 0) > 0 ? ` · já vendeu R$ ${world.secondCity.salesRevenueTotal} no comércio` : ""}${world.secondCity.lastSpecializationVote ? ` · última decisão do conselho dia ${world.secondCity.lastSpecializationVote.day}: ${SECOND_CITY_SPECIALIZATION_LABELS[world.secondCity.lastSpecializationVote.winner]} venceu (${specializationVoteSummaryFor(world.secondCity.lastSpecializationVote.votes)}${world.secondCity.lastSpecializationVote.mayorTiebreak ? ", prefeito desempatou" : ""})${world.secondCity.lastSpecializationVote.costPaid > 0 ? `, transição custou R$ ${world.secondCity.lastSpecializationVote.costPaid}` : ""}` : ""}${(world.secondCity.specializationTransitionCostTotal ?? 0) > 0 ? ` · R$ ${world.secondCity.specializationTransitionCostTotal} gastos em transições de vocação` : ""}${world.secondCity.specializationTransition ? ` · em transição de vocação: de ${SECOND_CITY_SPECIALIZATION_LABELS[world.secondCity.specializationTransition.from]} para ${SECOND_CITY_SPECIALIZATION_LABELS[world.secondCity.specializationTransition.to]} — ${specializationTransitionProgressFor(world.secondCity.specializationTransition.startedDay, world.day, world.secondCity.specializationTransition.durationDays)}% (pronta no dia ${world.secondCity.specializationTransition.startedDay + world.secondCity.specializationTransition.durationDays})` : ""}${world.secondCity.currentWork ? ` · em obra: ${settlementWorkLabelFor(world.secondCity.currentWork.id)} ${settlementWorkProgressFor(world.secondCity.currentWork.startedDay, world.day, settlementWorkFor(world.secondCity.currentWork.id)?.durationDays ?? 1)}% (desde o dia ${world.secondCity.currentWork.startedDay})` : ""}${(world.secondCity.worksBuiltTotal ?? 0) > 0 ? ` · obras prontas: ${settlementWorksSummaryFor(world.secondCity.worksBuilt)}` : ""}${(world.secondCity.worksSpentTotal ?? 0) > 0 ? ` · R$ ${world.secondCity.worksSpentTotal} gastos em obras do povoado` : ""} · serviços do povoado: ${settlementServicesSummaryFor(world.secondCity.services)} (R$ ${monthlyServicesCostFor(world.secondCity.services, world.secondCity.population, world.secondCity.houses)}/mês)${(world.secondCity.servicesSpentTotal ?? 0) > 0 ? ` · R$ ${world.secondCity.servicesSpentTotal} gastos em serviços` : ""} · estrada do povoado: ${settlementRoadLabelFor(settlementRoadStateFor({ worksBuilt: world.secondCity.worksBuilt, services: world.secondCity.services }))}` : "ainda não fundada — precisa de 1 ano de cidade, 18 moradores vivos e todas as casas construídas ocupadas"}</div>
-    <div>Comércio entre cidades: ${world.secondCity ? (world.trade?.inTransit ? `barco no mar — partiu no dia ${world.trade.inTransit.departedDay}, chega no dia ${world.trade.inTransit.arrivalDay} com ${world.trade.inTransit.exports.map((lot) => `${lot.units} ${itemNames[lot.item]}`).join(", ") || "nada"} · volta com ${world.trade.inTransit.imports.map((lot) => `${lot.units} ${itemNames[lot.item]}`).join(", ") || "nada"}${world.trade.inTransit.storm ? " · tempestade no mar (10% da carga se perde)" : ""}` : `${world.trade?.shipmentsCompleted ?? 0} viagem(ns) · ${world.trade?.unitsExported ?? 0} unidades exportadas · ${world.trade?.unitsImported ?? 0} importadas · receita R$ ${world.trade?.exportRevenueTotal ?? 0} · custo R$ ${world.trade?.importCostTotal ?? 0} · tarifas R$ ${world.trade?.tariffTotal ?? 0}${(world.trade?.lostUnitsTotal ?? 0) > 0 ? ` · ${world.trade!.lostUnitsTotal} unidade(s) perdida(s) no mar` : ""} · próxima partida dia ${nextDepartureDay(world.day, world.secondCity.foundedDay)}`) : "começa uma semana depois da fundação da segunda cidade — barco semanal de 24 unidades, tarifa de 10% e atraso com chuva"}</div>` : ""}
-    <div>Barco de comércio: ${boatText} <button type="button" data-follow-boat>seguir barco</button></div>
-    <div>Escola: ${studentCount} estudantes matriculados (${studyingSchoolNow} na aula agora, 8h–12h)</div>
-    ${(() => {
-    const growth = world.growth;
-    if (!growth) return "";
-    const schoolFactory = world.factories.find((factory) => factory.id === "escola");
-    const schoolRooms = schoolFactory ? schoolFactory.machines.length : 0;
-    const schoolTeachers = aliveResidents.filter((resident) => resident.jobFactoryId === "escola" && resident.skills.includes("ensino")).length;
-    const collegeStudents = aliveResidents.filter((resident) => resident.higherTrack === "faculdade").length;
-    const summary = growthSummaryFor({
-      demands: growth.demands, projects: growth.projects,
-      schoolRooms, schoolStudents: studentCount, schoolTeachers,
-      college: growth.college, collegeStudents,
-      openSubjects: openCollegeSubjects(growth.college.teachers),
-    });
-    return `<h3>Crescimento</h3>
-<div>${summary.waitingFamilies > 0 ? `${summary.waitingFamilies} família(s) aguardando moradia · ` : "nenhuma família aguardando moradia · "}${summary.demandsWaiting.length ? `demandas: ${summary.demandsWaiting.map((d) => d.label).join(" · ")}` : "sem demandas pendentes"}</div>
-<div>Obras: ${summary.projects.length ? summary.projects.map((p) => `${p.kind === "casa" ? `casa ${p.lotId.replace("casa-", "")}` : p.label} (${p.stage === "pronta" ? "pronta" : `${PROJECT_STAGE_LABELS[p.stage]} ${p.progress}%`}${p.stalledReason ? ` — parada: ${p.stalledReason}` : ""})`).join(" · ") : "nenhuma obra em andamento"}</div>
-<div>Escola: ${summary.schoolRooms} sala(s) · ${summary.schoolStudents} aluno(s) · ${summary.schoolTeachers} professor(es)${summary.schoolWaitingStudents > 0 ? ` · ${summary.schoolWaitingStudents} esperando vaga` : ""}</div>
-<div>Faculdade: ${summary.collegeBuilding ? "prédio pronto" : "sem prédio ainda"} · ${summary.collegeOpen.length ? `matérias abertas: ${summary.collegeOpen.map((subject) => COLLEGE_SUBJECT_LABELS[subject]).join(", ")}` : "nenhuma matéria aberta"}${summary.collegeWaiting.length ? ` · ${summary.collegeWaiting.map((subject) => collegeWaitingLabel(subject)).join(" · ")}` : ""} · ${summary.collegeStudents} aluno(s) · ${summary.collegeGraduates} formando(s)</div>`;
-  })()}
-    ${(() => {
-      // Painel de demandas (Fase F, §9.3 — §7.1): cada demanda com o que
-      // falta, desde quando e o detalhe — sem ele, o observador vê que
-      // "falta casa" mas não sabe há quanto tempo nem para quem.
-      const growth = world.growth;
-      if (!growth) return "";
-      const open = growth.demands.filter((demand) => demand.status !== "atendida");
-      if (open.length === 0) return `<h3>Demandas</h3><div>Nenhuma demanda pendente — a cidade está atendendo todo mundo.</div>`;
-      return `<h3>Demandas (${open.length})</h3>
-      <ul>${open.map((demand) => `<li><strong>${demand.label}</strong> · ${demand.detail} · desde o dia ${demand.sinceDay} (há ${world!.day - demand.sinceDay} dia(s)) · ${demand.status === "em-obra" ? "em obra" : "aguardando"}</li>`).join("")}</ul>`;
-    })()}
-    ${(() => {
-      // História da cidade (Fase F, §9.4): marcos com data — fundação,
-      // primeira casa, primeira turma, primeira escassez, primeiro
-      // professor de cada matéria e marcos de população.
-      const milestones = world.milestones ?? [];
-      if (milestones.length === 0) return "";
-      return `<h3>História da cidade</h3>
-      <ul>${milestones.map((milestone) => {
-        const date = dateFromAbsoluteDay(milestone.day);
-        return `<li>Dia ${milestone.day} (ano ${date.year}, ${MONTH_NAMES[date.month - 1]}) — ${milestone.label}</li>`;
-      }).join("")}</ul>`;
-    })()}
-    ${(() => {
-      // Economia visível (Fase C, plano §6.5): o que mais vendeu na semana,
-      // o que está em falta (com a causa), para onde foi o dinheiro e quem
-      // está indo buscar o quê — tudo no HUD, sem precisar clicar em nada.
-      const economy = economySummaryFor(world!);
-      const prices = economy.prices;
-      const history = world!.economy?.priceHistory.slice(-7) ?? [];
-      const priceLine = (item: ItemId) => {
-        const today = prices[item];
-        const base = BASE_PRICES[item];
-        if (today === undefined) return `${itemNames[item]}: R$ ${base} (base)`;
-        const delta = Math.round(((today - base) / base) * 100);
-        return `${itemNames[item]}: R$ ${today} (${delta >= 0 ? "+" : ""}${delta}% da base R$ ${base})`;
-      };
-      const chart = history.length > 1
-        ? ` · pão por dia: ${history.map((entry) => `d${entry.day}: R$ ${entry.pao}`).join(" → ")}`
-        : "";
-      const shortages = economy.shortages.length
-        ? economy.shortages.map((entry) => `${entry.factoryName} parada — falta ${itemNames[entry.item]} desde o dia ${entry.sinceDay} (${entry.cause})`).join(" · ")
-        : "nenhuma falta agora";
-      const carriers = economy.carriers.length
-        ? economy.carriers.map((carrier) => `${carrier.name} voltando com ${carrier.amount} ${itemNames[carrier.item]} para ${carrier.toName}`).join(" · ")
-        : "ninguém buscando material agora";
-      const imports = economy.importsInTransit.length
-        ? economy.importsInTransit.map((pending) => `${pending.units} ${itemNames[pending.item]} (R$ ${pending.cost}, chega dia ${pending.arriveDay})`).join(" · ")
-        : "nenhuma importação a caminho";
-      const families = [...new Set(aliveResidents.map((resident) => resident.homeId))]
-        .map((homeId) => {
-          const book = world!.economy?.weeklyFamily[homeId];
-          const members = aliveResidents.filter((resident) => resident.homeId === homeId).map((resident) => resident.name).join(", ");
-          return `${members}: R$ ${Math.round(familyMoneyFor(world!, homeId))}${book ? ` (semana: +R$ ${Math.round(book.income)} −R$ ${Math.round(book.expenses)})` : ""}`;
-        }).join(" · ");
-      return `<h3>Economia</h3>
-      <div>Preço de hoje: ${priceLine("pao")} · ${priceLine("comida")} · ${priceLine("madeira")} · ${priceLine("pedra")} · ${priceLine("energy")}${chart}</div>
-      <div>Mais vendido na semana: ${economy.topSellerWeek ? `${economy.topSellerWeek.units} ${itemNames[economy.topSellerWeek.item]}` : "nada vendido ainda"}</div>
-      <div>Em falta: ${shortages}</div>
-      <div>Dinheiro da cidade: R$ ${Math.round(economy.totalMoney)} · entrou de fora R$ ${Math.round(economy.externalIn)} · saiu para fora R$ ${Math.round(economy.externalOut)} · importações a caminho: ${imports}</div>
-      <div>Fundo municipal: R$ ${Math.round(economy.municipalFund)}${economy.lastRepasseAmount !== undefined ? ` · repasse mensal R$ ${Math.round(economy.lastRepasseAmount)} (governo de fora, para escola/posto/hospital/prefeitura)` : ""} · subsídios de salário já pagos R$ ${Math.round(economy.publicSubsidyTotal)}</div>
-      <div>Quem está buscando: ${carriers}</div>
-      <div>Famílias: ${families}</div>`;
-    })()}
-    <div>Mercado de trabalho: ${unemployedCount} desempregados · ${openSlots} vagas abertas (1 posto por máquina, por qualificação) · candidatura espontânea com prova${examCooldownCount ? ` · ${examCooldownCount} aguardando nova prova` : ""} · turnos manhã/tarde/noite com prêmio salarial${formalBuilderCount ? ` · ${formalBuilderCount} pedreiro(s) formal(is)` : ""}</div>
-    <div>Desempenho: média ${averagePerformance}/100 entre ${employedResidents.length} empregados${warnedCount ? ` · ${warnedCount} com advertência` : ""} (revisão a cada 90 dias)</div>
-    <div>Relacionamentos: ${coupleCount} casais · ${singleAdultCount} adultos solteiros</div>
-    <div>Roupas: ${aliveResidents.length - wornOutfitCount} conjuntos em uso · ${wornOutfitCount} gastos aguardando reposição</div>
-    <div>Moradias: condição média ${averageHouseCondition}/100 · ${housesNeedingRenovation} precisando de reforma (≤${RENOVATION_THRESHOLD})${housesUnderRenovation.length ? ` · em reforma: ${housesUnderRenovation.map((house) => {
-      const builderName = house.renovationBuilderId ? world!.residents.find((item) => item.id === house.renovationBuilderId)?.name : undefined;
-      return `${house.id.replace("casa-", "casa ")} (${house.renovationProgress}%, ${house.renovationMaterialMetal} metal + ${house.renovationMaterialComponents} componentes${builderName ? `, pedreiro ${builderName}` : ""})`;
-    }).join(", ")}` : ""} · ${totalRenovations} reformas feitas · aluguéis R$ ${monthlyRentTotal}/mês${rentArrearsTotal > 0 ? ` · em atraso R$ ${rentArrearsTotal} (${housesInArrears} casa(s))` : " · nenhum atraso"} · taxas de condomínio R$ ${CONDO_FEE_PER_MONTH}/unidade/mês${condoFeePaidTotal > 0 ? ` · já pagas R$ ${condoFeePaidTotal}` : ""}${condoArrearsTotal > 0 ? ` · em atraso R$ ${condoArrearsTotal}` : ""} · ${ownedHouses.length} casa(s) própria(s)${ownedHouses.length ? ` (compradas por R$ ${ownedHouses.reduce((sum, house) => sum + house.purchaseTotal, 0)} no total)` : ""} · valor de mercado total R$ ${marketValueTotal}${financedHouses.length ? ` · ${financedHouses.length} casa(s) financiada(s) (falta pagar R$ ${financedRemainingTotal})` : ""}${totalHousesSold ? ` · ${totalHousesSold} casa(s) vendida(s) (R$ ${totalSaleValue} realizados)` : ""}${secondHomeOwners ? ` · ${secondHomeOwners} morador(es) com segunda moradia${thirdHomeOwners ? ` (${thirdHomeOwners} com terceira)` : ""}${totalRentalIncome > 0 ? ` (aluguéis recebidos R$ ${totalRentalIncome})` : ""}` : ""} · ${houseRecords.length} casa(s) construída(s)${newlyBuiltHouses.length ? ` (${newlyBuiltHouses.length} nova(s) em lote, obras R$ ${constructionTotal})` : ""}${underConstructionHouses.length ? ` · obra em andamento: ${underConstructionHouses.map((house) => `${house.id.startsWith("predio-") ? `prédio ${house.id.replace("predio-", "")}` : house.id.startsWith("vila-") ? `casinha vila ${house.id.replace("vila-", "")}` : house.id.startsWith("cond-") ? `unidade condomínio ${house.id.replace("cond-", "")}` : `casa ${house.id.replace("casa-", "")}`} (${house.constructionProgress}%)`).join(", ")}` : ""}${freeLots > 0 ? ` · ${freeLots} lote(s) livre(s) para construir quando encher` : " · todos os lotes já construídos"}</div>
-    <div>Obras e alertas: ${(() => { const s = alertSummaryFor(world.houses ?? []); const parts: string[] = []; if (s.byKind["precisa-reforma"]) parts.push(`${s.byKind["precisa-reforma"]} precisando de reforma`); if (s.byKind["aluguel-atrasado"]) parts.push(`${s.byKind["aluguel-atrasado"]} com aluguel em atraso`); if (s.byKind["condominio-atrasado"]) parts.push(`${s.byKind["condominio-atrasado"]} com taxa de condomínio em atraso`); if (s.byKind["financiamento-atrasado"]) parts.push(`${s.byKind["financiamento-atrasado"]} com parcela em atraso`); return `${s.works} obra(s) em andamento · ${s.alerts} casa(s) com alerta${parts.length ? ` (${parts.join(" · ")})` : " · nenhum alerta"}`; })()} — ligue as camadas Obras e Alertas no painel de vista para ver os marcadores no mapa</div>
-    <div>Vista: nível ${zoomLevelForViewSize(viewSize).label} · a tela cobre ~${formatDistance(viewWidthMeters(viewSize, window.innerWidth / Math.max(1, window.innerHeight)))} de largura${zoomLevelForViewSize(viewSize).aggregate ? " · pessoas agregadas em pontos (detalhe volta ao aproximar)" : ""}</div>
-    <div>Detalhe visível até vista ${detailDistanceForQuality(viewOptions.quality)} (qualidade ${GRAPHICS_QUALITY_LABELS[viewOptions.quality]})${viewOptions.showDetail ? "" : " · camada de detalhe desligada"}</div>
-    <div>Tema: ${THEME_LABELS[viewOptions.theme]}${viewOptions.theme === "automatico" ? (() => { const blend = themeBlendForHour(world.minuteOfDay / 60); return blend.from === blend.to ? ` — agora ${THEME_LABELS[blend.to]}` : ` — agora ${THEME_LABELS[blend.from]} → ${THEME_LABELS[blend.to]} (${Math.round(blend.t * 100)}%)`; })() : ""}</div>
-    ${viewOptions.showLandUse ? `<div>Uso do solo: verde ${LAND_USE_LABELS.residencial} · laranja ${LAND_USE_LABELS.industrial} · azul ${LAND_USE_LABELS.institucional} · roxo ${LAND_USE_LABELS.lazer} · cinza ${LAND_USE_LABELS.transporte}</div>` : ""}
-    ${viewOptions.showTransport ? `<div>Transporte: ruas principal e transversal destacadas · 3 pontos de ônibus marcados</div>` : ""}
-    ${viewOptions.showLandPrice ? `<div>Preço da terra: verde ${LAND_PRICE_LABELS.barato} · amarelo ${LAND_PRICE_LABELS.medio} · vermelho ${LAND_PRICE_LABELS.caro} (pelo custo de obra do terreno do lote)</div>` : ""}
-    ${viewOptions.showWorks ? `<div>Obras: cone azul ${WORK_LABELS.construcao} · cone âmbar ${WORK_LABELS.reforma}</div>` : ""}
-    ${viewOptions.showAlerts ? `<div>Alertas: octaedro laranja ${ALERT_LABELS["precisa-reforma"]} · octaedro vermelho atraso de aluguel, condomínio ou financiamento</div>` : ""}
-    ${viewOptions.showShortage ? `<div>Escassez: octaedro vermelho sobre a fábrica parada por falta de material (o inspetor da fábrica diz o item e o dia)</div>` : ""}
-    ${viewOptions.showHousingDemand ? `<div>Demanda de moradia: cone roxo sobre a casa da família que aguarda casa nova (o painel de demandas diz desde quando)</div>` : ""}
-    <div class="muted">1× = 1 minuto simulado por segundo real · roda do mouse aproxima/afasta · arrastar move a vista</div>
-  `;
-  events.innerHTML = world.events.slice(0, 12)
-    .map((event) => `<div>Dia ${event.day} ${event.time} — ${event.message}</div>`)
-    .join("") || "<div>A cidade está acordando…</div>";
+  const residents = filterResidents(worldIndex, mapFilter);
+  filterResidentIds = residents.slice(0, MAX_FILTER_MARKERS).map((resident) => resident.id);
+  const def = MAP_FILTERS.find((entry) => entry.id === mapFilter);
+  if (def) markerMaterial.color.setHex(def.color);
+  filterChip.hidden = false;
+  setTextIfChanged(filterChipLabel,
+    `${def?.label ?? "Filtro"} · ${residents.length} no mapa${residents.length > MAX_FILTER_MARKERS ? ` (mostrando ${MAX_FILTER_MARKERS})` : ""}`);
 }
+
+function setMapFilter(filter: MapFilter | undefined) {
+  mapFilter = filter;
+  refreshFilterMarkers();
+}
+
+// --- Painéis sob demanda (um por vez) --------------------------------
+
+function updateToolbarActive() {
+  toolbarButtons.dashboard.classList.toggle("tool-active", openPanelKind === "dashboard");
+  toolbarButtons.search.classList.toggle("tool-active", openPanelKind === "search");
+  toolbarButtons.layers.classList.toggle("tool-active", openPanelKind === "layers");
+  toolbarButtons.options.classList.toggle("tool-active", openPanelKind === "options");
+}
+
+function openPanel(kind: PanelKind) {
+  openPanelKind = kind;
+  panel.hidden = false;
+  panel.className = kind === "dashboard" ? "panel panel-dashboard" : "panel panel-side";
+  panel.setAttribute("aria-label",
+    kind === "dashboard" ? "Dashboard da cidade"
+    : kind === "search" ? "Busca"
+    : kind === "layers" ? "Camadas do mapa"
+    : kind === "options" ? "Opções" : "Inspetor");
+  lastPanelHtml = "";
+  renderPanel(true);
+  updateToolbarActive();
+  if (kind === "search") {
+    const input = panel.querySelector<HTMLInputElement>("#search-input");
+    input?.focus();
+    input?.select();
+  }
+}
+
+function closePanel() {
+  openPanelKind = undefined;
+  panel.hidden = true;
+  updateToolbarActive();
+}
+
+function togglePanel(kind: PanelKind) {
+  if (openPanelKind === kind) closePanel();
+  else openPanel(kind);
+}
+
+function searchPanelHtml(): string {
+  return `<div class="inspector-head"><h2>Buscar</h2>
+      <button type="button" class="panel-close" data-close-panel aria-label="Fechar busca">✕ fechar</button>
+      <span class="muted">pessoa, família, empresa, rua ou lugar — Enter voa até o primeiro resultado</span></div>
+    <div class="search-box">
+      <input type="search" id="search-input" placeholder="nome… (ex.: Sofia, padaria, Rua do Comércio)"
+        autocomplete="off" value="${escapeHtml(searchQuery)}" aria-label="Buscar na cidade" />
+    </div>
+    <h4 class="card-subtitle">Destacar no mapa</h4>
+    <div class="chip-row">${MAP_FILTERS.map((def) => `
+      <button type="button" class="chip${mapFilter === def.id ? " chip-active" : ""}"
+        data-map-filter="${def.id}" aria-pressed="${mapFilter === def.id}">${def.label}</button>`).join("")}
+      ${mapFilter ? `<button type="button" class="chip" data-map-filter-clear>Limpar destaque (Esc)</button>` : ""}
+    </div>
+    <div id="search-results"></div>`;
+}
+
+let lastSearchHtml = "";
+function renderSearchResults() {
+  const container = panel.querySelector<HTMLElement>("#search-results");
+  if (!container || !world) return;
+  const query = searchQuery.trim();
+  const html = query
+    ? searchResultsHtml(searchEntries(world, worldIndex, query))
+    : emptySearchHtml(world, worldIndex);
+  if (html === lastSearchHtml) return;
+  lastSearchHtml = html;
+  morphHtml(container, html);
+}
+
+/**
+ * Renderiza o painel aberto. Incremental de verdade (§7.2.1, revisão
+ * pós-Fase L): dashboard/camadas/opções reconciliam o HTML novo com o
+ * DOM vivo via morphHtml — nós reusados, só valores mudam; foco,
+ * rolagem e clique em andamento sobrevivem às sincronizações. Busca
+ * só atualiza a lista de resultados (o input nunca é recriado
+ * enquanto digita). No máximo a cada 500 ms a partir dos syncs.
+ */
+function renderPanel(force = false) {
+  if (!openPanelKind || !world) return;
+  const nowMs = performance.now();
+  if (!force && nowMs - lastPanelRenderAt < 500) return;
+  lastPanelRenderAt = nowMs;
+  const startedAt = performance.now();
+  if (openPanelKind === "search") {
+    if (force || !panel.querySelector("#search-input")) {
+      panel.innerHTML = searchPanelHtml();
+      lastPanelHtml = "search";
+      lastSearchHtml = "";
+    }
+    renderSearchResults();
+    perfPanel.recordRenderDetails(performance.now() - startedAt);
+    return;
+  }
+  if (openPanelKind === "inspector" && selection) {
+    // Inspetor completo (Fase J): esqueleto uma vez por seleção e
+    // atualização nó a nó — sem reescrever innerHTML a cada sync,
+    // rolagem e foco sobrevivem (§7.2.1).
+    const key = selectionKey(selection);
+    if (key !== inspectorRenderedKey || !panel.querySelector("[data-inspector]")) {
+      inspectorRenderedKey = key;
+      panel.innerHTML = inspectorSkeletonHtml(selection);
+      panel.scrollTop = 0;
+    }
+    updateInspector(panel, world, worldIndex, selection, followedResidentId);
+    perfPanel.recordRenderDetails(performance.now() - startedAt);
+    return;
+  }
+  let html = "";
+  if (openPanelKind === "dashboard") {
+    html = dashboardHtml(world, worldIndex, series, { eventFilter });
+  } else if (openPanelKind === "layers") {
+    html = layersPanelHtml(viewOptions, world);
+  } else if (openPanelKind === "options") {
+    html = optionsPanelHtml(viewOptions, world, {
+      fps: perfPanel.snapshot().fps,
+      viewLabel: mapCamera.level.label,
+      viewWidthMeters: viewWidthMeters(mapCamera.viewSize, window.innerWidth / Math.max(1, window.innerHeight)),
+    });
+  }
+  if (html && html !== lastPanelHtml) {
+    lastPanelHtml = html;
+    // Morph: nós vivos reusados — rolagem/foco/clique sobrevivem.
+    morphHtml(panel, html);
+  }
+  perfPanel.recordRenderDetails(performance.now() - startedAt);
+}
+
+// --- Ir até (busca, cartão, evento, história) -------------------------
+
+function gotoResident(id: string) {
+  const resident = worldIndex.residentById.get(id);
+  if (!resident) return;
+  selection = { type: "resident", id };
+  if (resident.alive) {
+    if (resident.location === "home") {
+      const lot = houseLotById(resident.homeId);
+      if (lot) flyTo(lot.x, lot.z, 12);
+    } else if (resident.insideId && factoryLayoutById.has(resident.insideId)) {
+      const layout = factoryLayoutById.get(resident.insideId)!;
+      flyTo(layout.x, layout.z, 15);
+    } else if (resident.location === "school") {
+      flyTo(cityLayout.school.x, cityLayout.school.z, 15);
+    } else {
+      flyTo(resident.position.x, resident.position.z, 8);
+    }
+  }
+  openPanel("inspector");
+}
+
+function gotoFactory(id: string) {
+  const layout = factoryLayoutById.get(id);
+  selection = { type: "factory", id };
+  if (layout) flyTo(layout.x, layout.z, 15);
+  openPanel("inspector");
+}
+
+function gotoHouse(id: string) {
+  const lot = houseLotById(id);
+  selection = { type: "house", id };
+  if (lot) flyTo(lot.x, lot.z, 12);
+  openPanel("inspector");
+}
+
+function gotoProject(id: string) {
+  const project = (world?.growth?.projects ?? []).find((entry) => entry.id === id);
+  selection = { type: "project", id };
+  const lot = project ? lotById(project.lotId) : undefined;
+  if (lot) flyTo(lot.x, lot.z, 16);
+  openPanel("inspector");
+}
+
+function gotoBuilding(id: string) {
+  const building = (world?.growth?.buildings ?? []).find((entry) => entry.id === id);
+  selection = { type: "building", id };
+  const lot = building ? lotById(building.lotId) : undefined;
+  if (lot) flyTo(lot.x, lot.z, 15);
+  openPanel("inspector");
+}
+
+function gotoLot(id: string) {
+  const lot = lotById(id);
+  selection = { type: "lot", id };
+  if (lot) flyTo(lot.x, lot.z, 16);
+  openPanel("inspector");
+}
+
+function gotoPlace(kind: string, x: number, z: number, label: string, streetId?: string) {
+  // Lugar que na verdade é empresa/escola abre o inspetor da empresa
+  // (busca, cartão e evento passam a abrir o inspetor completo, §8J).
+  if (kind === "fabrica" || kind === "escola" || kind === "posto" || kind === "recurso") {
+    const layout = cityLayout.factories.find(
+      (factory) => Math.hypot(factory.x - x, factory.z - z) < 1,
+    );
+    if (layout) {
+      gotoFactory(layout.id);
+      return;
+    }
+  }
+  selection = { type: "place", kind, x, z, label, streetId };
+  const viewSizes: Record<string, number> = {
+    fabrica: 15, casa: 12, escola: 15, posto: 12, praca: 32, recurso: 24, rua: 36,
+  };
+  flyTo(x, z, viewSizes[kind] ?? 18);
+  openPanel("inspector");
+}
+
+/** Clique no mundo: seleciona e abre o inspetor sem mover a câmera —
+ *  quem clicou já está olhando para o alvo. */
+function selectAndOpen(next: Selection) {
+  selection = next;
+  openPanel("inspector");
+}
+
+/**
+ * Seguir pessoa (duplo clique nela, botão no inspetor ou F com ela
+ * selecionada): voa até ela num zoom de leitura de rua/pessoa e trava
+ * a câmera com zona morta. Se ela está dentro de um prédio, voa até a
+ * porta e o selo diz onde ela está.
+ */
+function followResident(id: string) {
+  const resident = worldIndex.residentById.get(id);
+  if (!resident || !resident.alive) return;
+  followedResidentId = id;
+  followPaused = false;
+  selection = { type: "resident", id };
+  const inside = insideInfoFor(resident);
+  const point = inside?.door ?? resident.position;
+  const targetViewSize = Math.max(6, Math.min(mapCamera.viewSize, 12));
+  flyTo(point.x, point.z, targetViewSize, true);
+  updateFollowChip();
+}
+
+function resumeFollow() {
+  if (!followedResidentId) return;
+  followPaused = false;
+  const resident = worldIndex.residentById.get(followedResidentId);
+  if (resident) {
+    const inside = insideInfoFor(resident);
+    const point = inside?.door ?? resident.position;
+    flyTo(point.x, point.z, Math.max(6, Math.min(mapCamera.viewSize, 12)), true);
+  }
+  updateFollowChip();
+}
+
+/** "Ir até" do inspetor: voa até a âncora da seleção atual. */
+function flyToSelection() {
+  if (!world || !selection) return;
+  const anchor = selectionAnchor(world, worldIndex, selection, visualPositions());
+  if (!anchor) return;
+  const viewSize = selection.type === "resident" ? 8
+    : selection.type === "place" && selection.kind === "praca" ? 32
+    : selection.type === "house" || selection.type === "lot" ? 14 : 16;
+  flyTo(anchor.anchor.x, anchor.anchor.z, viewSize,
+    followedResidentId !== undefined && selection.type === "resident"
+      && selection.id === followedResidentId);
+}
+
+// --- Eventos (zona base-esquerda) --------------------------------------
+
+function renderEventsZone() {
+  if (!world) return;
+  // Em repouso, eventos recolhidos (princípio §1.1, máximo três
+  // coisas; revisão pós-Fase L): só o fato mais recente; "ver todos"
+  // abre filtros + 10 registros.
+  const limit = eventsExpanded ? 10 : 1;
+  const events = classifyEvents(world, worldIndex, eventFilter, limit);
+  setTextIfChanged(eventsCount,
+    world.events.length ? `${world.events.length} registro(s) · clique vai ao lugar` : "");
+  eventsFilters.hidden = !eventsExpanded;
+  eventsSection.classList.toggle("events-expanded", eventsExpanded);
+  eventsToggle.setAttribute("aria-expanded", String(eventsExpanded));
+  setTextIfChanged(eventsToggle, eventsExpanded ? "fechar" : "ver todos");
+  const html = `${eventsExpanded ? eventFilterChipsHtml(eventFilter) : ""}|${eventListHtml(events)}`;
+  if (html === lastEventsHtml) return;
+  lastEventsHtml = html;
+  morphHtml(eventsFilters, eventsExpanded ? eventFilterChipsHtml(eventFilter) : "");
+  morphHtml(eventsList, world.events.length
+    ? eventListHtml(events)
+    : `<p class="empty-note">A cidade está acordando…</p>`);
+}
+
+// --- Interior de fábrica (clique no prédio, como antes) ----------------
 
 function refreshInteriorStatic(force = false) {
   if (!selectedFactory || !world) return;
   const now = performance.now();
   if (!force && now - lastInteriorRefresh < 2000) return;
   lastInteriorRefresh = now;
-  const factory = world.factories.find((item) => item.id === selectedFactory!.id);
+  const factory = worldIndex.factoryById.get(selectedFactory!.id);
   const nextScene = createFactoryInterior(selectedFactory, factory);
   interiorWorkers = new THREE.Group();
   interiorWorkerVisuals.clear();
@@ -731,43 +932,98 @@ function refreshInteriorStatic(force = false) {
 
 function enterFactory(factory: FactoryLayout) {
   selectedFactory = factory;
+  closePanel();
   refreshInteriorStatic(true);
-  renderDetails();
 }
 
 function leaveFactory() {
+  if (!selectedFactory) return;
   selectedFactory = undefined;
   activeScene = cityScene;
-  renderDetails();
 }
+
+// --- Sincronização ------------------------------------------------------
 
 function syncWorld(nextWorld: WorldState) {
   world = nextWorld;
-  // Clima do dia (RF-31, v0.26.0): derivado de dia+seed, nunca do save.
+  worldIndex = buildWorldIndex(world);
   currentWeather = weatherForDay(world.day, world.seed);
   weatherFogFactor = fogFactorFor(currentWeather);
   rainGeometry.setDrawRange(0, rainDropCountFor(currentWeather));
   rainPoints.visible = currentWeather.kind === "rain" && !selectedFactory;
-  pauseButton.textContent = world.paused ? "Continuar" : "Pausar";
-  speedButton.textContent = `Velocidade ${world.speed}×`;
-  const statusDate = dateFromAbsoluteDay(world.day);
-  const statusLabel = `ano ${statusDate.year} · ${MONTH_NAMES[statusDate.month - 1]} · ${formatTime(world.minuteOfDay)}`;
-  const followed = followedResidentId
-    ? world.residents.find((resident) => resident.id === followedResidentId && resident.alive)
-    : undefined;
-  if (followedResidentId && !followed) {
-    followedResidentId = undefined;
-    updateFollowButton();
-  }
-  status.textContent = selectedFactory
-    ? `dentro de ${selectedFactory.name} · ${statusLabel}`
-    : `${statusLabel} · clima ${currentWeather.label} · observando o mundo · vista ${zoomLevelForViewSize(viewSize).label}${followed ? ` · seguindo ${followed.name}` : ""}${followBoat ? " · seguindo o barco de comércio" : ""}`;
 
-  if (citySeed !== world.seed) {
+  const aliveNow = worldIndex.aliveResidents;
+  const avgHappiness = aliveNow.length
+    ? Math.round(aliveNow.reduce((sum, resident) => sum + resident.happiness, 0) / aliveNow.length)
+    : 0;
+  // Série de felicidade acumulada no cliente (a simulação não guarda
+  // histórico): um ponto por dia observado, persistido por seed.
+  series.record(world.seed, world.day, avgHappiness, aliveNow.length);
+
+  // Relógio + resumo de uma linha + status enxuto.
+  const statusDate = dateFromAbsoluteDay(world.day);
+  setTextIfChanged(clockTime, formatTime(world.minuteOfDay));
+  setTextIfChanged(clockDate,
+    `ano ${statusDate.year} · ${MONTH_NAMES[statusDate.month - 1]} · dia ${statusDate.dayOfMonth} · ${seasonForMonth(statusDate.month)}${world.paused ? " · pausado" : ""}${world.advancingDay ? " · avançando até a meia-noite" : ""}`);
+  setTextIfChanged(clockWeather, currentWeather.label);
+  setTextIfChanged(summaryLine,
+    `${referenceScene ? `cena ${referenceScene} · ` : ""}${summaryLineText(world, worldIndex, series)}`);
+  const followedCandidate = followedResidentId
+    ? worldIndex.residentById.get(followedResidentId)
+    : undefined;
+  const followed = followedCandidate?.alive ? followedCandidate : undefined;
+  if (followedResidentId && !followed) stopFollow();
+  const followedInside = followed ? insideInfoFor(followed) : undefined;
+  setTextIfChanged(status, selectedFactory
+    ? `dentro de ${selectedFactory.name} · Esc ou porta para sair`
+    : followed
+      ? `${followPaused ? "seguir pausado" : "seguindo"} ${followed.name}${followedInside ? ` · ${followedInside.label}` : ""} · ${followed.thought}`
+      : `observando · vista ${mapCamera.level.label} · clique abre o inspetor · duplo clique segue/entrar · arrastar/WASD move`);
+
+  // Controladores de tempo segmentados: estado ativo destacado.
+  setTextIfChanged(pauseButton, world.paused ? "▶ Continuar" : "⏸ Pausar");
+  pauseButton.classList.toggle("paused", world.paused);
+  for (const button of speedButtons) {
+    const active = Number(button.dataset.speed) === world.speed && !world.advancingDay;
+    button.classList.toggle("speed-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+  setTextIfChanged(advanceButton, world.advancingDay ? "⏭ até 00:00…" : "⏭ dia");
+  advanceButton.classList.toggle("advancing", Boolean(world.advancingDay));
+  updateFollowChip();
+  // Limites dinâmicos da câmera/minimapa: a cidade crescida manda.
+  frameBounds = urbanBounds(world);
+  mapCamera.bounds = navigationBounds(world);
+  mapCamera.frameBounds = frameBounds;
+
+  // Contador de alertas no botão Camadas.
+  const alertCount = activeAlertCount(world);
+  layersAlertCount.hidden = alertCount === 0;
+  if (alertCount > 0) setTextIfChanged(layersAlertCount, String(alertCount));
+
+  // Grade de lotes do servidor (Fase J): quando obra/quarteirão novo
+  // muda a grade, o cliente adota os lotes reais e recria a cena —
+  // sem isso a obra/prédio novo não tinha onde ser desenhado/clicado.
+  const nextLayoutSignature = world.layoutLots
+    ? world.layoutLots.map((lot) => `${lot.id}:${lot.use}:${lot.name ?? ""}`).join("|")
+    : "";
+  const layoutChanged = nextLayoutSignature !== layoutSignature;
+  if (layoutChanged) {
+    layoutSignature = nextLayoutSignature;
+    if (world.layoutLots) {
+      lots.length = 0;
+      for (const lot of world.layoutLots) lots.push({ ...lot });
+    } else {
+      resetLots();
+    }
+  }
+  if (citySeed !== world.seed || layoutChanged) {
     citySeed = world.seed;
+    resetCityModuleState();
     cityScene = createCity(world.procedural, world.seed);
     cityScene.add(aggregatePoints);
     cityScene.add(rainPoints);
+    cityScene.add(markerGroup);
     for (const visual of cityWorkers.values()) cityScene.add(visual.group);
     applyViewOptions();
     if (!selectedFactory) activeScene = cityScene;
@@ -775,13 +1031,7 @@ function syncWorld(nextWorld: WorldState) {
 
   const hour = world.minuteOfDay / 60;
   const daylight = hour > 6 && hour < 18.5;
-  // Tema de luz (RF-32, v0.48.0): a paleta resolve pela hora simulada e
-  // ajusta sol/lua e hemisfério; o céu segue o clima por cima da paleta em
-  // dia/dourado (nublado/chuva/neblina cinzam a leitura) e fica no azul
-  // escuro do tema à noite, só com o alcance encurtado pelo fator do clima.
   const resolvedTheme = resolveTheme(viewOptions.theme, hour);
-  // Transição gradual (RF-32, v0.51.0): no automático a paleta desliza entre
-  // os temas ao redor dos limites do relógio; tema fixo usa a paleta dele.
   const palette = resolveThemePalette(viewOptions.theme, hour);
   applyTheme(cityScene, palette);
   const skyColor = resolvedTheme === "noite" ? palette.sky
@@ -790,28 +1040,20 @@ function syncWorld(nextWorld: WorldState) {
     : currentWeather.kind === "cloudy" ? 0xa8c4d4
     : palette.sky;
   cityScene.background = new THREE.Color(skyColor);
-  cityScene.fog = new THREE.Fog(skyColor, viewSize * 1.4 * weatherFogFactor, (viewSize * 3 + 80) * weatherFogFactor);
-  // RF-31 (v0.14.0): janelas acesas e postes de luz brilham à noite — e no
-  // tema noite forçado, mesmo que o relógio simulado marque dia. Com mau
-  // tempo (v0.61.0), os lampiões acendem mais fracos (fator do clima).
+  const fogRange = fogRangeFor(mapCamera.viewSize);
+  cityScene.fog = new THREE.Fog(skyColor, fogRange.near, fogRange.far);
   applyDayNight(!daylight || resolvedTheme === "noite", lampGlowFactorFor(currentWeather));
-  // Conservação (v0.21.0): parede dessatura conforme a condição da casa.
+  applySunTheme(resolvedTheme);
+  applyWeatherVisuals(currentWeather);
   applyHouseConditions(world.houses ?? []);
-  // Casas novas (v0.24.0; obra por etapas v0.27.0): lote vazio, canteiro
-  // em estágios ou casa pronta conforme o registro no save.
   applyBuiltHouses(world.houses ?? []);
-  // Crescimento por demanda (Fase D): casas novas e prédios de serviço
-  // surgem na cena quando a obra é encomendada/entregue.
-  applyGrowthBuildings(cityScene, world);
-  // Obras e alertas (RF-32, v0.42.0): marcadores sobre as casas conforme o save.
+  const growthCreated = applyGrowthBuildings(cityScene, world);
   applyHouseAlerts(world.houses ?? [], viewOptions);
-  // Escassez e demanda de moradia (Fase F, §9.3): marcadores que nascem e
-  // morrem com o estado do mundo, conforme a camada ligada.
   applyShortageMarkers(cityScene, world, viewOptions);
   applyHousingDemandMarkers(cityScene, world, viewOptions);
-  // Segunda cidade (Fase 7, v0.43.0): povoado na Ilha da Gaivota só depois da fundação.
-  // Na v0.45.0 o povoado cresce com a população: casinhas, mercado e escolinha.
-  // Na v0.47.0 o prédio de produção mostra a variante da especialização.
+  // Segunda cidade/comércio/barco: sistema dormente
+  // (SECOND_CITY_ENABLED=false) — a cena segue como estava, mas o HUD
+  // não mostra mais a informação dormente (Fase H, §3.4).
   applySecondCity(
     cityScene,
     Boolean(world.secondCity),
@@ -825,67 +1067,135 @@ function syncWorld(nextWorld: WorldState) {
     world.secondCity?.services ?? [],
     world.day,
   );
-  // Barco de comércio (Fase 7, v0.49.0): posição pura do dia flutuante —
-  // navega na viagem, volta vazio no dia seguinte à chegada e atraca no
-  // píer principal no resto da semana. O `syncWorld` roda a cada 250 ms,
-  // então o barco desliza sem salto visível na velocidade do mundo.
   applyBoatPosition(cityScene, boatPositionFor(floatDayFor(world.day, world.minuteOfDay), world.trade));
 
   for (const resident of world.residents) {
-    const cityVisual = ensureWorker(cityWorkers, resident, cityScene);
-    // Fase B: na cena da cidade só aparece quem está fora (rua/calçada/
-    // praça). Dentro de casa, do trabalho ou da escola, o boneco some com
-    // fade na porta (doorFades) — a escola não tem mais boneco no pátio.
+    ensureWorker(cityWorkers, resident, cityScene);
     const outside = resident.alive && (resident.location === "city" || resident.location === "plaza");
-    const aggregate = zoomLevelForViewSize(viewSize).aggregate;
     const wasOut = wasOutside.get(resident.id) ?? outside;
-    if (!aggregate) {
-      if (wasOut && !outside) doorFades.set(resident.id, { start: performance.now(), entering: true });
-      else if (!wasOut && outside) doorFades.set(resident.id, { start: performance.now(), entering: false });
-    }
+    if (wasOut && !outside) doorFades.set(resident.id, { start: performance.now(), entering: true });
+    else if (!wasOut && outside) doorFades.set(resident.id, { start: performance.now(), entering: false });
     wasOutside.set(resident.id, outside);
-    cityVisual.group.visible = !aggregate && resident.alive
-      && (outside || doorFades.has(resident.id));
+    // Visibilidade/fade/LOD dos corpos são do animate() (níveis de
+    // leitura com fade cruzado, Fase I) — aqui só o estado da porta.
     if (!resident.alive) {
       const interiorVisual = interiorWorkerVisuals.get(resident.id);
       if (interiorVisual) interiorVisual.group.visible = false;
       continue;
     }
     pushPositionSample(`city:${resident.id}`, resident);
-
     if (selectedFactory && resident.location === "factory" && resident.jobFactoryId === selectedFactory.id) {
       const interiorVisual = ensureWorker(interiorWorkerVisuals, resident, interiorWorkers);
       interiorVisual.group.visible = true;
       pushPositionSample(`interior:${resident.id}`, resident);
     }
   }
+  // Obra entregue deixa de existir como obra: a seleção vira a casa ou
+  // o prédio entregue, em vez de apontar para o nada.
+  if (selection?.type === "project") {
+    const selectedProjectId = selection.id;
+    const project = (world.growth?.projects ?? []).find((entry) => entry.id === selectedProjectId);
+    if (project?.houseId) selectedProjectHouseId = project.houseId;
+    if (!project) {
+      const deliveredHouse = selectedProjectHouseId
+        ? worldIndex.houseById.get(selectedProjectHouseId)
+        : undefined;
+      const projectId = selectedProjectId;
+      const deliveredBuilding = (world.growth?.buildings ?? []).find(
+        (building) => building.id === projectId,
+      );
+      selection = deliveredHouse
+        ? { type: "house", id: deliveredHouse.id }
+        : deliveredBuilding ? { type: "building", id: deliveredBuilding.id } : undefined;
+      selectedProjectHouseId = undefined;
+      if (!selection && openPanelKind === "inspector") closePanel();
+    }
+  }
   refreshInteriorStatic();
-  renderDetails();
+  // Cache do fade do detalhe só quando a cena muda de verdade (recriada
+  // acima ou grupo do crescimento nasceu): varrer a cena inteira a cada
+  // sincronização era trabalho repetido 4×/s (Fase L). A fusão estática
+  // já refresca o cache quando um grupo novo entra fundido.
+  if (growthCreated) refreshDetailFadeCache(cityScene);
+  refreshFilterMarkers();
+  renderEventsZone();
+  renderPanel();
 }
 
+let worldEtag: string | undefined;
 async function refreshWorld() {
   try {
-    const response = await fetch("/api/world");
+    const response = await fetch(referenceScene
+      ? `/api/reference-world?people=${referenceScene}`
+      : "/api/world", {
+      headers: worldEtag ? { "If-None-Match": worldEtag } : undefined,
+    });
+    // Mundo pausado (ou cena de referência): 304 = nada mudou, sem
+    // parse nem sync — o polling continua, o trabalho não (Fase L).
+    if (response.status === 304) return;
     if (!response.ok) throw new Error("server error");
-    syncWorld(await response.json() as WorldState);
+    worldEtag = response.headers.get("ETag") ?? undefined;
+    const text = await response.text();
+    const nextWorld = JSON.parse(text) as WorldState;
+    perfPanel.recordSync(new Blob([text]).size, nextWorld.telemetry);
+    const syncStartedAt = performance.now();
+    syncWorld(nextWorld);
+    perfPanel.recordHudSync(performance.now() - syncStartedAt);
   } catch {
-    status.textContent = "servidor offline — rode npm run dev";
+    setTextIfChanged(status, "servidor offline — rode npm run dev");
   }
 }
 
 async function control(action: string, speed?: number, confirm?: boolean) {
+  // Cena de referência (Fase G): somente leitura — medir nunca posta
+  // controle no mundo real.
+  if (referenceScene) return;
   const response = await fetch("/api/control", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action, speed, confirm }),
   });
-  if (response.ok) syncWorld(await response.json() as WorldState);
+  if (response.ok) {
+    const nextWorld = await response.json() as WorldState;
+    worldEtag = response.headers.get("ETag") ?? undefined;
+    perfPanel.recordSync(0, nextWorld.telemetry);
+    syncWorld(nextWorld);
+  }
 }
 
+// --- Controladores ------------------------------------------------------
+
 pauseButton.addEventListener("click", () => void control(world?.paused ? "resume" : "pause"));
-speedButton.addEventListener("click", () => { const speeds = [1, 2, 4, 6]; const next = speeds[(speeds.indexOf(world?.speed ?? 1) + 1) % speeds.length]; void control("speed", next); });
-resetButton.addEventListener("click", () => {
-  if (window.confirm("Criar um mundo novo e apagar o save atual?")) void control("reset", undefined, true);
+for (const button of speedButtons) {
+  button.addEventListener("click", () => void control("speed", Number(button.dataset.speed)));
+}
+advanceButton.addEventListener("click", () => void control("advance-day"));
+summaryButton.addEventListener("click", () => togglePanel("dashboard"));
+toolbarButtons.dashboard.addEventListener("click", () => togglePanel("dashboard"));
+toolbarButtons.search.addEventListener("click", () => togglePanel("search"));
+toolbarButtons.layers.addEventListener("click", () => togglePanel("layers"));
+toolbarButtons.options.addEventListener("click", () => togglePanel("options"));
+toolbarButtons.photo.addEventListener("click", () => setPhotoMode(true));
+photoExitButton.addEventListener("click", () => setPhotoMode(false));
+followStopButton.addEventListener("click", stopFollow);
+followResumeButton.addEventListener("click", resumeFollow);
+// Minimapa: clicar voa suave até o ponto, arrastar desliza a câmera.
+// Mover pelo minimapa pausa o seguir (com aviso), não cancela.
+minimap = new Minimap(minimapCanvas, minimapNorth, {
+  onFly: (x, z) => {
+    pauseFollow();
+    flyTo(x, z, mapCamera.viewSize, true);
+  },
+  onGlide: (x, z) => {
+    pauseFollow();
+    if (selectedFactory) leaveFactory();
+    mapCamera.glideTo(x, z);
+  },
+});
+filterClearButton.addEventListener("click", () => setMapFilter(undefined));
+eventsToggle.addEventListener("click", () => {
+  eventsExpanded = !eventsExpanded;
+  renderEventsZone();
 });
 
 function resize() {
@@ -895,171 +1205,973 @@ function resize() {
 window.addEventListener("resize", resize);
 resize();
 
-// Zoom por níveis (v0.16.0): roda e botões aproximam/afastam; arrastar move
-// a vista no chão. Arrastar não conta como clique em fábrica.
+// Zoom ancorado no cursor: o ponto sob o mouse fica sob o mouse,
+// com suavização/inércia curta e velocidade proporcional (log).
+function ndcFromClient(clientX: number, clientY: number): { ndcX: number; ndcY: number } {
+  return {
+    ndcX: (clientX / Math.max(1, window.innerWidth)) * 2 - 1,
+    ndcY: -((clientY / Math.max(1, window.innerHeight)) * 2 - 1),
+  };
+}
 canvas.addEventListener("wheel", (event) => {
   event.preventDefault();
-  viewSize = clampViewSize(viewSize * Math.exp(event.deltaY * 0.0012));
-  applyView();
+  const unit = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 400 : 1;
+  // Ctrl+roda é a pinça do trackpad: gesto mais fino, fator maior.
+  const rate = event.ctrlKey ? 0.01 : 0.0016;
+  const factor = Math.exp(-event.deltaY * unit * rate);
+  const { ndcX, ndcY } = ndcFromClient(event.clientX, event.clientY);
+  mapCamera.zoomBy(factor, ndcX, ndcY);
 }, { passive: false });
-zoomInButton.addEventListener("click", () => { viewSize = clampViewSize(viewSize / 1.35); applyView(); });
-zoomOutButton.addEventListener("click", () => { viewSize = clampViewSize(viewSize * 1.35); applyView(); });
+zoomInButton.addEventListener("click", () => mapCamera.zoomBy(1.4));
+zoomOutButton.addEventListener("click", () => mapCamera.zoomBy(1 / 1.4));
+rotateLeftButton.addEventListener("click", () => mapCamera.rotateBy(-1));
+rotateRightButton.addEventListener("click", () => mapCamera.rotateBy(1));
 viewResetButton.addEventListener("click", resetView);
 
-// Opções visuais (RF-32, v0.17.0): qualidade, camadas, seguir pessoa e modo foto.
-qualitySelect.addEventListener("change", () => {
-  viewOptions.quality = qualitySelect.value as GraphicsQuality;
-  applyViewOptions();
-});
-themeSelect.addEventListener("change", () => { viewOptions.theme = themeSelect.value as ViewTheme; applyViewOptions(); });
-namesCheckbox.addEventListener("change", () => { viewOptions.showNames = namesCheckbox.checked; applyViewOptions(); });
-resourcesCheckbox.addEventListener("change", () => { viewOptions.showResources = resourcesCheckbox.checked; applyViewOptions(); });
-detailCheckbox.addEventListener("change", () => { viewOptions.showDetail = detailCheckbox.checked; applyViewOptions(); });
-// Camadas de mapa (RF-32, v0.41.0): uso do solo, transporte e preço da terra.
-landUseCheckbox.addEventListener("change", () => { viewOptions.showLandUse = landUseCheckbox.checked; applyViewOptions(); });
-transportCheckbox.addEventListener("change", () => { viewOptions.showTransport = transportCheckbox.checked; applyViewOptions(); });
-landPriceCheckbox.addEventListener("change", () => { viewOptions.showLandPrice = landPriceCheckbox.checked; applyViewOptions(); });
-worksCheckbox.addEventListener("change", () => { viewOptions.showWorks = worksCheckbox.checked; applyViewOptions(); });
-alertsCheckbox.addEventListener("change", () => { viewOptions.showAlerts = alertsCheckbox.checked; applyViewOptions(); });
-shortageCheckbox.addEventListener("change", () => { viewOptions.showShortage = shortageCheckbox.checked; applyViewOptions(); });
-housingDemandCheckbox.addEventListener("change", () => { viewOptions.showHousingDemand = housingDemandCheckbox.checked; applyViewOptions(); });
-// Busca e filtros (Fase F, §9.3): o input vive fora do painel redesenhado,
-// então o foco sobrevive às sincronizações; cada tecla redesenha a lista.
-searchInput.addEventListener("input", () => { residentSearch = searchInput.value; if (world) renderDetails(); });
-filterSelect.addEventListener("change", () => { residentFilter = filterSelect.value; if (world) renderDetails(); });
-photoButton.addEventListener("click", () => setPhotoMode(true));
-photoExitButton.addEventListener("click", () => setPhotoMode(false));
-followStopButton.addEventListener("click", () => { followedResidentId = undefined; followBoat = false; updateFollowButton(); });
-// A lista do HUD é redesenhada a cada sincronização: o clique vai por delegação.
-details.addEventListener("click", (event) => {
-  const boatButton = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-follow-boat]");
-  if (boatButton) {
-    // Seguir veículo (RF-32, v0.49.0): sai do interior, solta o seguir
-    // pessoa e acompanha o barco de comércio até arrastar ou parar.
-    if (selectedFactory) leaveFactory();
-    followedResidentId = undefined;
-    followBoat = true;
-    updateFollowButton();
+// Delegação de cliques do HUD inteiro (painel, eventos, dashboard):
+// os data-* são o contrato entre os módulos de UI e o main.
+document.addEventListener("click", (event) => {
+  const target = event.target as HTMLElement;
+  const closest = <T extends HTMLElement>(selector: string) => target.closest<T>(selector);
+
+  const gotoResidentButton = closest<HTMLElement>("[data-goto-resident]");
+  if (gotoResidentButton?.dataset.gotoResident) {
+    gotoResident(gotoResidentButton.dataset.gotoResident);
     return;
   }
-  const focusButton = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-focus-kind]");
-  if (focusButton) {
-    const kind = focusButton.dataset.focusKind as FocusPlaceKind | undefined;
-    const x = Number(focusButton.dataset.focusX);
-    const z = Number(focusButton.dataset.focusZ);
-    if (kind && Number.isFinite(x) && Number.isFinite(z)) focusPlace(kind, x, z);
+  const gotoFactoryButton = closest<HTMLElement>("[data-goto-factory]");
+  if (gotoFactoryButton?.dataset.gotoFactory) {
+    gotoFactory(gotoFactoryButton.dataset.gotoFactory);
     return;
   }
-  const inspectCloseButton = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-inspect-close]");
-  if (inspectCloseButton) {
-    inspectedResidentId = undefined;
-    renderDetails();
+  const gotoHouseButton = closest<HTMLElement>("[data-goto-house]");
+  if (gotoHouseButton?.dataset.gotoHouse) {
+    gotoHouse(gotoHouseButton.dataset.gotoHouse);
     return;
   }
-  const inspectButton = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-inspect]");
-  if (inspectButton) {
-    inspectedResidentId = inspectButton.dataset.inspect;
-    renderDetails();
+  const gotoPlaceButton = closest<HTMLElement>("[data-goto-place]");
+  if (gotoPlaceButton?.dataset.gotoPlace) {
+    gotoPlace(
+      gotoPlaceButton.dataset.gotoPlace,
+      Number(gotoPlaceButton.dataset.x),
+      Number(gotoPlaceButton.dataset.z),
+      gotoPlaceButton.dataset.label ?? "Lugar",
+      gotoPlaceButton.dataset.streetId,
+    );
     return;
   }
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-follow]");
-  if (!button) return;
-  followBoat = false;
-  followedResidentId = button.dataset.follow;
-  updateFollowButton();
+  const gotoProjectButton = closest<HTMLElement>("[data-goto-project]");
+  if (gotoProjectButton?.dataset.gotoProject) {
+    gotoProject(gotoProjectButton.dataset.gotoProject);
+    return;
+  }
+  const gotoBuildingButton = closest<HTMLElement>("[data-goto-building]");
+  if (gotoBuildingButton?.dataset.gotoBuilding) {
+    gotoBuilding(gotoBuildingButton.dataset.gotoBuilding);
+    return;
+  }
+  const gotoLotButton = closest<HTMLElement>("[data-goto-lot]");
+  if (gotoLotButton?.dataset.gotoLot) {
+    gotoLot(gotoLotButton.dataset.gotoLot);
+    return;
+  }
+  if (closest("[data-fly-selection]")) {
+    flyToSelection();
+    return;
+  }
+  if (closest("[data-stop-follow]")) {
+    stopFollow();
+    renderPanel(true);
+    return;
+  }
+  const followButton = closest<HTMLElement>("[data-follow]");
+  if (followButton?.dataset.follow) {
+    followResident(followButton.dataset.follow);
+    return;
+  }
+  const enterButton = closest<HTMLElement>("[data-enter-factory]");
+  if (enterButton?.dataset.enterFactory) {
+    const layout = factoryLayoutById.get(enterButton.dataset.enterFactory);
+    if (layout) enterFactory(layout);
+    return;
+  }
+  if (closest("[data-close-panel]")) {
+    closePanel();
+    return;
+  }
+  const filterButton = closest<HTMLElement>("[data-map-filter]");
+  if (filterButton?.dataset.mapFilter) {
+    const filter = filterButton.dataset.mapFilter as MapFilter;
+    setMapFilter(mapFilter === filter ? undefined : filter);
+    // Destaque é para ver no mapa: fecha o painel que cobria a cidade.
+    if (openPanelKind === "dashboard") closePanel();
+    else if (openPanelKind === "search") renderPanel(true);
+    return;
+  }
+  if (closest("[data-map-filter-clear]")) {
+    setMapFilter(undefined);
+    if (openPanelKind === "search") renderPanel(true);
+    return;
+  }
+  const eventFilterButton = closest<HTMLElement>("[data-event-filter]");
+  if (eventFilterButton?.dataset.eventFilter) {
+    eventFilter = eventFilterButton.dataset.eventFilter as EventKind | "todos";
+    renderEventsZone();
+    if (openPanelKind === "dashboard") renderPanel(true);
+    return;
+  }
+  const qualityButton = closest<HTMLElement>("[data-quality]");
+  if (qualityButton?.dataset.quality) {
+    viewOptions.quality = qualityButton.dataset.quality as GraphicsQuality;
+    applyViewOptions();
+    renderPanel(true);
+    return;
+  }
+  const themeButton = closest<HTMLElement>("[data-theme]");
+  if (themeButton?.dataset.theme) {
+    viewOptions.theme = themeButton.dataset.theme as ViewTheme;
+    applyViewOptions();
+    renderPanel(true);
+    return;
+  }
+  const scaleButton = closest<HTMLElement>("[data-ui-scale]");
+  if (scaleButton?.dataset.uiScale) {
+    viewOptions.uiScale = scaleButton.dataset.uiScale as UiScale;
+    applyViewOptions();
+    renderPanel(true);
+    return;
+  }
+  if (closest("[data-reset-open]")) {
+    modal.innerHTML = resetConfirmHtml(world);
+    modal.hidden = false;
+    modal.querySelector<HTMLButtonElement>("[data-reset-cancel]")?.focus();
+    return;
+  }
+  if (closest("[data-reset-cancel]") || target === modal) {
+    modal.hidden = true;
+    modal.innerHTML = "";
+    return;
+  }
+  if (closest("[data-reset-confirm]")) {
+    modal.hidden = true;
+    modal.innerHTML = "";
+    series.clear();
+    selection = undefined;
+    setMapFilter(undefined);
+    closePanel();
+    void control("reset", undefined, true);
+  }
 });
 
-let dragStart: { x: number; y: number } | undefined;
-let dragDistance = 0;
-canvas.addEventListener("pointerdown", (event) => {
-  dragStart = { x: event.clientX, y: event.clientY };
-  dragDistance = 0;
-  canvas.setPointerCapture(event.pointerId);
+// Camadas e reduzir movimento (checkboxes do painel).
+document.addEventListener("change", (event) => {
+  const target = event.target as HTMLInputElement;
+  if (target.dataset?.layer) {
+    const key = target.dataset.layer as LayerKey;
+    viewOptions[key] = target.checked;
+    applyViewOptions();
+    return;
+  }
+  if (target.hasAttribute?.("data-reduce-motion")) {
+    viewOptions.reduceMotion = target.checked;
+    applyViewOptions();
+  }
 });
-canvas.addEventListener("pointermove", (event) => {
-  if (!dragStart || selectedFactory) return;
-  const dx = event.clientX - dragStart.x;
-  const dy = event.clientY - dragStart.y;
-  dragDistance = Math.max(dragDistance, Math.hypot(dx, dy));
-  if (dragDistance < 3) return;
-  // Arrastar é o observador assumindo a câmera: solta o seguir pessoa e o seguir barco.
-  if (followedResidentId) { followedResidentId = undefined; updateFollowButton(); }
-  if (followBoat) { followBoat = false; updateFollowButton(); }
-  const scale = (viewSize * 2) / Math.max(1, canvas.clientHeight);
-  const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
-  right.y = 0;
-  right.normalize();
-  const towardCamera = CAMERA_OFFSET.clone();
-  towardCamera.y = 0;
-  towardCamera.normalize();
-  viewTarget.addScaledVector(right, -dx * scale).addScaledVector(towardCamera, -dy * scale);
-  dragStart = { x: event.clientX, y: event.clientY };
-  applyView();
+
+// Busca: sugestões enquanto digita; Enter voa até o primeiro resultado.
+document.addEventListener("input", (event) => {
+  const target = event.target as HTMLInputElement;
+  if (target.id !== "search-input") return;
+  searchQuery = target.value;
+  renderSearchResults();
 });
-canvas.addEventListener("pointerup", () => { dragStart = undefined; });
-canvas.addEventListener("pointercancel", () => { dragStart = undefined; });
+document.addEventListener("keydown", (event) => {
+  const target = event.target as HTMLInputElement;
+  if (target.id !== "search-input") return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    if (!world) return;
+    const [first] = searchEntries(world, worldIndex, searchQuery);
+    if (!first) return;
+    if (first.type === "resident") gotoResident(first.id);
+    else if (first.type === "family") gotoHouse(first.homeId);
+    else if (first.type === "factory") gotoFactory(first.id);
+    else gotoPlace(first.type === "street" ? "rua" : first.kind, first.x, first.z, first.label,
+      first.type === "street" ? first.id : undefined);
+  }
+});
+
+// --- Gestos da câmera (Fase I) ------------------------------------------
+// Arrastar (esquerdo, meio ou direito; 1 dedo) segura o chão e move a
+// vista com inércia ao soltar; pinça (2 dedos) dá zoom ancorado no
+// meio dos dedos + pan; toque/clique sem arrastar entra em fábrica ou
+// fecha o painel; duplo clique/toque numa pessoa trava a câmera nela
+// (especificação do Isaac), em outro alvo troca, no vazio solta;
+// toque longo numa pessoa também segue (§4.6). Limiar de arrasto de
+// 6 px: poucos px de tremida não cancelam o clique nem pausam o seguir.
+const DRAG_THRESHOLD_PX = 6;
+const activePointers = new Map<number, { x: number; y: number }>();
+let dragState: {
+  pointerId: number; startX: number; startY: number;
+  lastX: number; lastY: number; lastAt: number;
+  dragging: boolean; velocityX: number; velocityZ: number;
+  longPressed: boolean;
+} | undefined;
+let pinchState: { distance: number; midX: number; midY: number } | undefined;
+let lastTap: { at: number; x: number; y: number } | undefined;
+let longPressTimer: number | undefined;
+
+/**
+ * Posições interpoladas dos bonecos — o picking clica no que se vê.
+ * Mapa único reusado (revisão pós-Fase L): era reconstruído a cada
+ * frame, 2× com balão. Quem chama usa na hora e não guarda a
+ * referência entre frames.
+ */
+const visualPositionsCache = new Map<string, GroundPoint>();
+function visualPositions(): Map<string, GroundPoint> {
+  visualPositionsCache.clear();
+  for (const [id, visual] of cityWorkers) {
+    visualPositionsCache.set(id, { x: visual.group.position.x, z: visual.group.position.z });
+  }
+  return visualPositionsCache;
+}
+
+function pickCamera(): PickCamera {
+  return {
+    target: mapCamera.target,
+    viewSize: mapCamera.viewSize,
+    azimuthDeg: mapCamera.azimuthDeg,
+    viewportWidth: window.innerWidth,
+    viewportHeight: window.innerHeight,
+  };
+}
+
+/** O que está sob o pixel (Fase J): pessoa, prédio, casa, obra, lugar. */
+function pickAtClient(clientX: number, clientY: number, touch = false): PickResult | undefined {
+  if (!world || selectedFactory) return undefined;
+  return pickAt(world, worldIndex, pickCamera(), clientX, clientY, {
+    visualPositions: visualPositions(), touch,
+  });
+}
+
+function groundAtClient(clientX: number, clientY: number): GroundPoint {
+  const { ndcX, ndcY } = ndcFromClient(clientX, clientY);
+  const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+  return screenToGround(ndcX, ndcY, mapCamera.target, mapCamera.viewSize, aspect, mapCamera.azimuthDeg);
+}
 
 const raycaster = new THREE.Raycaster();
-const pointer = new THREE.Vector2();
-canvas.addEventListener("click", (event) => {
-  if (dragDistance > 5) { dragDistance = 0; return; }
-  pointer.set((event.clientX / window.innerWidth) * 2 - 1, -(event.clientY / window.innerHeight) * 2 + 1);
-  raycaster.setFromCamera(pointer, camera);
+const pointerVector = new THREE.Vector2();
+
+/**
+ * Clique/toque no mundo (Fase J, §3.3): abre o inspetor do que foi
+ * clicado — pessoa (andando, em fila, como ponto de longe), casa,
+ * empresa, obra, lote, praça ou rua — sem mover a câmera. Pessoa
+ * dentro de prédio se alcança pelo inspetor do prédio (lista de quem
+ * está dentro) ou pela busca. Clique em grama vazia fecha o painel e
+ * limpa a seleção. Dentro de fábrica, clique numa pessoa abre o
+ * inspetor dela; clique na porta sai (como antes).
+ */
+function handleTap(clientX: number, clientY: number, touch = false) {
+  if (photoMode) {
+    setPhotoMode(false);
+    return;
+  }
+  hideHover();
   if (selectedFactory && interiorScene) {
+    // Pessoa no interior: bonecos nas vagas de trabalho da cena interna.
+    let best: Resident | undefined;
+    let bestDistance = touch ? 44 : 34;
+    for (const resident of worldIndex.aliveResidents) {
+      if (resident.insideId !== selectedFactory.id) continue;
+      const pos = personScreenPos(resident.position, pickCamera());
+      const distance = Math.hypot(pos.x - clientX, pos.y - clientY);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = resident;
+      }
+    }
+    if (best) {
+      selectAndOpen({ type: "resident", id: best.id });
+      return;
+    }
+    pointerVector.set(
+      (clientX / window.innerWidth) * 2 - 1,
+      -(clientY / window.innerHeight) * 2 + 1,
+    );
+    raycaster.setFromCamera(pointerVector, camera);
     const hit = raycaster.intersectObjects(interiorScene.children, true)
       .find((item) => item.object.userData.exitDoor);
     if (hit) leaveFactory();
+    else if (openPanelKind) closePanel();
     return;
   }
-  const hit = raycaster.intersectObjects(cityScene.children, true)
-    .find((item) => item.object.userData.factory || item.object.parent?.userData.factory);
-  const factory = (hit?.object.userData.factory ?? hit?.object.parent?.userData.factory) as FactoryLayout | undefined;
-  if (factory) enterFactory(factory);
+  const pick = pickAtClient(clientX, clientY, touch);
+  if (pick) {
+    selectAndOpen(pick.selection);
+  } else if (openPanelKind) {
+    const wasInspector = openPanelKind === "inspector";
+    closePanel();
+    if (wasInspector) selection = undefined;
+  } else {
+    selection = undefined;
+  }
+}
+
+/**
+ * Duplo clique/toque (previsível, documentado nas opções):
+ * pessoa → segue/trava a câmera (pedido do Isaac, Fase I);
+ * empresa → entra no interior; casa/prédio/obra/lote/lugar → voa até
+ * ele e abre o inspetor; vazio → solta o seguir.
+ */
+function handleDoubleTap(clientX: number, clientY: number, touch = false) {
+  if (photoMode || selectedFactory) return;
+  hideHover();
+  const pick = pickAtClient(clientX, clientY, touch);
+  if (!pick) {
+    if (followedResidentId) stopFollow();
+    return;
+  }
+  const target = pick.selection;
+  if (target.type === "resident") {
+    followResident(target.id);
+    openPanel("inspector");
+  } else if (target.type === "factory") {
+    const layout = factoryLayoutById.get(target.id);
+    selection = target;
+    if (layout) enterFactory(layout);
+    else selectAndOpen(target);
+  } else {
+    selection = target;
+    flyToSelection();
+    openPanel("inspector");
+  }
+}
+
+// Hover com nome (Fase J): cursor sobre pessoa/prédio mostra nome
+// discreto. Throttle de 60 ms e picking geométrico barato — sem custo
+// por frame. Só mouse; toque não tem hover.
+let lastHoverAt = 0;
+let hoverPick: PickResult | undefined;
+function hideHover() {
+  hoverPick = undefined;
+  hoverTip.hidden = true;
+  canvas.style.cursor = "";
+}
+canvas.addEventListener("pointermove", (event) => {
+  if (event.pointerType !== "mouse" || photoMode || selectedFactory || dragState?.dragging) {
+    if (hoverPick) hideHover();
+    return;
+  }
+  const now = performance.now();
+  if (now - lastHoverAt < 60) return;
+  lastHoverAt = now;
+  const pick = pickAtClient(event.clientX, event.clientY);
+  hoverPick = pick;
+  if (!pick) {
+    hoverTip.hidden = true;
+    canvas.style.cursor = "";
+    return;
+  }
+  const label = `${pick.kindLabel} · ${pick.label}`;
+  if (hoverTip.textContent !== label) hoverTip.textContent = label;
+  hoverTip.hidden = false;
+  hoverTip.style.transform = `translate(${Math.min(event.clientX + 14, window.innerWidth - 240)}px, ${Math.min(event.clientY + 16, window.innerHeight - 48)}px)`;
+  canvas.style.cursor = "pointer";
 });
+canvas.addEventListener("pointerleave", hideHover);
+
+canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+canvas.addEventListener("pointerdown", (event) => {
+  canvas.setPointerCapture(event.pointerId);
+  activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (activePointers.size === 2) {
+    const [a, b] = [...activePointers.values()];
+    pinchState = {
+      distance: Math.hypot(a.x - b.x, a.y - b.y),
+      midX: (a.x + b.x) / 2,
+      midY: (a.y + b.y) / 2,
+    };
+    dragState = undefined;
+    if (longPressTimer) window.clearTimeout(longPressTimer);
+    return;
+  }
+  dragState = {
+    pointerId: event.pointerId,
+    startX: event.clientX, startY: event.clientY,
+    lastX: event.clientX, lastY: event.clientY,
+    lastAt: performance.now(),
+    dragging: false, velocityX: 0, velocityZ: 0, longPressed: false,
+  };
+  if (event.pointerType === "touch") {
+    const { clientX, clientY } = event;
+    longPressTimer = window.setTimeout(() => {
+      if (!dragState || dragState.dragging) return;
+      const pick = pickAtClient(clientX, clientY, true);
+      if (pick?.selection.type === "resident") {
+        dragState.longPressed = true;
+        followResident(pick.selection.id);
+        openPanel("inspector");
+        navigator.vibrate?.(12);
+      }
+    }, 550);
+  }
+});
+canvas.addEventListener("pointermove", (event) => {
+  if (!activePointers.has(event.pointerId)) return;
+  activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (pinchState && activePointers.size >= 2) {
+    const [a, b] = [...activePointers.values()];
+    const distance = Math.hypot(a.x - b.x, a.y - b.y);
+    const midX = (a.x + b.x) / 2;
+    const midY = (a.y + b.y) / 2;
+    if (!selectedFactory) {
+      pauseFollow();
+      // Pan pelo meio dos dedos, depois zoom ancorado nele.
+      const before = groundAtClient(pinchState.midX, pinchState.midY);
+      const after = groundAtClient(midX, midY);
+      mapCamera.panBy(before.x - after.x, before.z - after.z);
+      if (pinchState.distance > 0 && distance > 0) {
+        const { ndcX, ndcY } = ndcFromClient(midX, midY);
+        mapCamera.zoomBy(distance / pinchState.distance, ndcX, ndcY);
+      }
+    }
+    pinchState = { distance, midX, midY };
+    return;
+  }
+  if (!dragState || dragState.pointerId !== event.pointerId || selectedFactory) return;
+  const now = performance.now();
+  const totalDistance = Math.hypot(event.clientX - dragState.startX, event.clientY - dragState.startY);
+  if (!dragState.dragging && totalDistance <= DRAG_THRESHOLD_PX) return;
+  if (!dragState.dragging) {
+    dragState.dragging = true;
+    pauseFollow();
+    if (longPressTimer) window.clearTimeout(longPressTimer);
+    // Reancora no ponto atual: os primeiros 6 px não viram salto.
+    dragState.lastX = event.clientX;
+    dragState.lastY = event.clientY;
+    dragState.lastAt = now;
+    return;
+  }
+  const before = groundAtClient(dragState.lastX, dragState.lastY);
+  const after = groundAtClient(event.clientX, event.clientY);
+  const dx = before.x - after.x;
+  const dz = before.z - after.z;
+  mapCamera.panBy(dx, dz);
+  const dt = Math.max(1, now - dragState.lastAt) / 1000;
+  // Velocidade do alvo suavizada, para a inércia ao soltar.
+  dragState.velocityX = dragState.velocityX * 0.6 + (dx / dt) * 0.4;
+  dragState.velocityZ = dragState.velocityZ * 0.6 + (dz / dt) * 0.4;
+  dragState.lastX = event.clientX;
+  dragState.lastY = event.clientY;
+  dragState.lastAt = now;
+});
+function endPointer(event: PointerEvent, cancelled: boolean) {
+  activePointers.delete(event.pointerId);
+  if (activePointers.size < 2) pinchState = undefined;
+  if (longPressTimer) window.clearTimeout(longPressTimer);
+  if (!dragState || dragState.pointerId !== event.pointerId) return;
+  const finished = dragState;
+  dragState = undefined;
+  if (cancelled) return;
+  if (finished.dragging) {
+    mapCamera.setPanVelocity(finished.velocityX, finished.velocityZ);
+    return;
+  }
+  if (finished.longPressed) return;
+  const now = performance.now();
+  const isDouble = lastTap
+    && now - lastTap.at < 550
+    && Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 36;
+  if (isDouble) {
+    lastTap = undefined;
+    handleDoubleTap(event.clientX, event.clientY, event.pointerType === "touch");
+  } else {
+    lastTap = { at: now, x: event.clientX, y: event.clientY };
+    handleTap(event.clientX, event.clientY, event.pointerType === "touch");
+  }
+}
+canvas.addEventListener("pointerup", (event) => endPointer(event, false));
+canvas.addEventListener("pointercancel", (event) => endPointer(event, true));
+
+// Atalhos (§4): Espaço pausa, 1–4 velocidades, N avança o dia,
+// B dashboard (D é do WASD do Isaac), / busca, C camadas, O opções,
+// F seguir selecionado, P foto, +/− zoom suave, Q/E gira 45°,
+// WASD/setas movem a câmera, 0/Home ver cidade, Esc fecha em camadas.
+const heldPanKeys = new Set<string>();
+const PAN_KEYS = new Set([
+  "w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright",
+]);
+window.addEventListener("keyup", (event) => {
+  heldPanKeys.delete(event.key.toLowerCase());
+});
+window.addEventListener("blur", () => heldPanKeys.clear());
 window.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") leaveFactory();
-  if ((event.key === "f" || event.key === "F") && !event.metaKey && !event.ctrlKey && !event.altKey) setPhotoMode(!photoMode);
-  if (event.key === "+" || event.key === "=") { viewSize = clampViewSize(viewSize / 1.3); applyView(); }
-  if (event.key === "-" || event.key === "_") { viewSize = clampViewSize(viewSize * 1.3); applyView(); }
-  if (event.key === "0") resetView();
+  if (event.key === "F2") {
+    event.preventDefault();
+    perfPanel.toggle();
+    return;
+  }
+  const target = event.target as HTMLElement | null;
+  const typing = target instanceof HTMLInputElement
+    || target instanceof HTMLSelectElement
+    || target instanceof HTMLTextAreaElement;
+  if (event.key === "Escape") {
+    if (!modal.hidden) {
+      modal.hidden = true;
+      modal.innerHTML = "";
+    } else if (photoMode) {
+      setPhotoMode(false);
+    } else if (openPanelKind) {
+      closePanel();
+    } else if (mapFilter) {
+      setMapFilter(undefined);
+    } else if (eventsExpanded) {
+      eventsExpanded = false;
+      renderEventsZone();
+    } else if (followedResidentId) {
+      stopFollow();
+    } else if (selection) {
+      selection = undefined;
+    } else {
+      leaveFactory();
+    }
+    if (typing) (target as HTMLElement).blur();
+    return;
+  }
+  if (typing || event.metaKey || event.ctrlKey || event.altKey) return;
+  // Segurar a tecla não alterna: repetição automática do SO ignorada
+  // para toggles (Espaço/N/B/C/O/F/P/Q/E/zoom) — só o pan contínuo
+  // (WASD/setas, abaixo) aceita repetição, via heldPanKeys.
+  if (event.repeat && !PAN_KEYS.has(event.key.toLowerCase())) return;
+  const key = event.key.toLowerCase();
+  if (PAN_KEYS.has(key)) {
+    event.preventDefault();
+    if (!heldPanKeys.has(key)) pauseFollow();
+    heldPanKeys.add(key);
+    return;
+  }
+  if (event.key === " ") {
+    event.preventDefault();
+    void control(world?.paused ? "resume" : "pause");
+  } else if (["1", "2", "3", "4"].includes(event.key)) {
+    void control("speed", [1, 2, 4, 6][Number(event.key) - 1]);
+  } else if (key === "n") {
+    void control("advance-day");
+  } else if (key === "b") {
+    togglePanel("dashboard");
+  } else if (event.key === "/") {
+    event.preventDefault();
+    openPanel("search");
+  } else if (key === "c") {
+    togglePanel("layers");
+  } else if (key === "o") {
+    togglePanel("options");
+  } else if (key === "f") {
+    if (selection?.type === "resident" && followedResidentId !== selection.id) {
+      followResident(selection.id);
+    } else if (followedResidentId) {
+      stopFollow();
+    }
+  } else if (key === "p") {
+    setPhotoMode(!photoMode);
+  } else if (event.key === "+" || event.key === "=") {
+    mapCamera.zoomBy(1.35);
+  } else if (event.key === "-" || event.key === "_") {
+    mapCamera.zoomBy(1 / 1.35);
+  } else if (key === "q") {
+    if (!selectedFactory) mapCamera.rotateBy(-1);
+  } else if (key === "e") {
+    if (!selectedFactory) mapCamera.rotateBy(1);
+  } else if (event.key === "0" || event.key === "Home") {
+    event.preventDefault();
+    resetView();
+  }
 });
 
 applyViewOptions();
+// Estado inicial por URL (prints/medição): painel e filtro conhecidos.
+{
+  const panelParam = urlParams.get("panel");
+  if (urlParams.get("dashboard") === "1") openPanel("dashboard");
+  else if (panelParam === "busca" || panelParam === "search") openPanel("search");
+  else if (panelParam === "camadas" || panelParam === "layers") openPanel("layers");
+  else if (panelParam === "opcoes" || panelParam === "options") openPanel("options");
+  const filterParam = urlParams.get("filter");
+  if (filterParam === "atencao" || filterParam === "desempregados" || filterParam === "carregando") {
+    mapFilter = filterParam;
+  }
+  const layersParam = urlParams.get("layers");
+  if (layersParam) {
+    for (const name of layersParam.split(",")) {
+      const key = ({
+        "uso-solo": "showLandUse", "preco-terra": "showLandPrice",
+        transporte: "showTransport", obras: "showWorks", alertas: "showAlerts",
+        escassez: "showShortage", "demanda-moradia": "showHousingDemand",
+      } as Record<string, LayerKey>)[name];
+      if (key) viewOptions[key] = true;
+    }
+    applyViewOptions();
+  }
+  // Câmera por URL (prints/aceitação da Fase I): ?cam=x,z,viewSize,azimute
+  // ou ?level=cidade|bairro|rua|pessoa; ?follow=1 segue a primeira
+  // pessoa fora de prédio assim que o mundo chega.
+  const camParam = urlParams.get("cam");
+  if (camParam) {
+    const [x, z, size, azimuth] = camParam.split(",").map(Number);
+    if ([x, z, size].every(Number.isFinite)) {
+      mapCamera.setView(x, z, size, Number.isFinite(azimuth) ? azimuth : undefined);
+    }
+  }
+  const levelParam = urlParams.get("level");
+  const levelSizes: Record<string, number> = { cidade: 96, bairro: 40, rua: 16, pessoa: 6 };
+  if (levelParam && levelSizes[levelParam]) {
+    mapCamera.setView(mapCamera.target.x, mapCamera.target.z, levelSizes[levelParam]);
+  }
+  applyView();
+}
+let followFromUrlPending = urlParams.get("follow") === "1";
+/** ?select=tipo:id (prints/aceitação da Fase J): abre o inspetor do
+ *  alvo assim que o mundo chega. Tipos: resident, factory, house,
+ *  building, project, lot, praca. */
+let selectFromUrlPending = urlParams.get("select") ?? undefined;
+
+/** API de depuração/medição da câmera (como o snapshot do painel F2):
+ *  prints e aceitação headless dirigem a câmera real por aqui. */
+(window as unknown as { __cidadeCamera: unknown }).__cidadeCamera = {
+  snapshot: () => ({
+    ...mapCamera.snapshot(),
+    bodyFade: currentBodyFade,
+    detailFade: currentDetailFade,
+    labels: labelStats(),
+    sceneMeshes: (() => {
+      let total = 0; let visible = 0; const byLayer: Record<string, number> = {};
+      cityScene.traverse((object) => {
+        if (!(object as THREE.Mesh).isMesh && !(object as THREE.Sprite).isSprite
+          && !(object as THREE.Points).isPoints) return;
+        total += 1;
+        let node: THREE.Object3D | null = object;
+        let isVisible = true;
+        while (node) { if (!node.visible) { isVisible = false; break; } node = node.parent; }
+        if (isVisible) {
+          visible += 1;
+          const layer = (object.userData.viewLayer as string) ?? "(sem camada)";
+          byLayer[layer] = (byLayer[layer] ?? 0) + 1;
+        }
+      });
+      return { total, visible, byLayer };
+    })(),
+    followedId: followedResidentId,
+    followPaused,
+    frameBounds: { ...frameBounds },
+  }),
+  setView: (x: number, z: number, size: number, azimuth?: number) => {
+    mapCamera.setView(x, z, size, azimuth);
+    applyView();
+  },
+  flyTo: (x: number, z: number, size?: number) => flyTo(x, z, size ?? mapCamera.viewSize),
+  flyToCity: () => resetView(),
+  zoomBy: (factor: number, ndcX = 0, ndcY = 0) => mapCamera.zoomBy(factor, ndcX, ndcY),
+  rotateBy: (steps: number) => mapCamera.rotateBy(steps),
+  follow: (id: string) => followResident(id),
+  followFirstOutside: () => {
+    const resident = worldIndex.aliveResidents.find(
+      (entry) => entry.location === "city" || entry.location === "plaza",
+    );
+    if (resident) followResident(resident.id);
+    return resident?.id;
+  },
+  stopFollow: () => stopFollow(),
+  groundAtClient: (x: number, y: number) => groundAtClient(x, y),
+  residentScreenPos: (id: string) => {
+    const visual = cityWorkers.get(id);
+    if (!visual) return undefined;
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    const { ndcX, ndcY } = groundToScreen(
+      { x: visual.group.position.x, z: visual.group.position.z },
+      mapCamera.target, mapCamera.viewSize, aspect, mapCamera.azimuthDeg,
+    );
+    return {
+      x: ((ndcX + 1) / 2) * window.innerWidth,
+      y: ((1 - ndcY) / 2) * window.innerHeight
+        - (1.1 / (2 * mapCamera.viewSize)) * window.innerHeight,
+    };
+  },
+};
+/** API de depuração/medição do picking (Fase J): a aceitação headless
+ *  clica nas coordenadas projetadas reais e confere a seleção. */
+(window as unknown as { __cidadePicking: unknown }).__cidadePicking = {
+  pickAt: (x: number, y: number) => pickAtClient(x, y),
+  selection: () => selection,
+  hover: () => hoverPick,
+  select: (next: Selection) => selectAndOpen(next),
+  screenPosOf: (next: Selection) => {
+    if (!world) return undefined;
+    const anchor = selectionAnchor(world, worldIndex, next, visualPositions());
+    if (!anchor) return undefined;
+    const lift = next.type === "resident" ? 1.1 : anchor.anchor.height / 2;
+    return personScreenPos(anchor.anchor, pickCamera(), lift);
+  },
+  residentScreenPos: (id: string) => {
+    const visual = cityWorkers.get(id);
+    const resident = worldIndex.residentById.get(id);
+    const point = visual
+      ? { x: visual.group.position.x, z: visual.group.position.z }
+      : resident?.position;
+    return point ? personScreenPos(point, pickCamera()) : undefined;
+  },
+  outsideResidents: () => worldIndex.aliveResidents
+    .filter((entry) => entry.location === "city" || entry.location === "plaza")
+    .map((entry) => ({
+      id: entry.id, name: entry.name, state: entry.state,
+      queueBuildingId: entry.queueBuildingId, queueSlot: entry.queueSlot,
+      position: { ...entry.position },
+    })),
+  decision: (id: string) => {
+    const resident = worldIndex.residentById.get(id);
+    return world && resident ? decisionFor(world, worldIndex, resident) : undefined;
+  },
+};
 void refreshWorld();
 window.setInterval(refreshWorld, 250);
 
+// Rótulo do selecionado + balão de decisão (Fase J, §3.3/§6.2):
+// nome flutuante só do selecionado e balão discreto só da pessoa
+// selecionada/seguida, com o motivo atual. Posição projetada por
+// frame (um nó cada); texto só troca quando a decisão muda.
+let balloonTextKey = "";
+function projectOverlay(
+  node: HTMLElement,
+  point: { x: number; z: number },
+  heightM: number,
+  liftPx: number,
+) {
+  const pos = personScreenPos(point, pickCamera(), heightM);
+  const visible = pos.x > -80 && pos.x < window.innerWidth + 80
+    && pos.y > -40 && pos.y < window.innerHeight + 40;
+  node.hidden = !visible;
+  if (!visible) return;
+  // Clamp contra viewport e painel aberto (revisão pós-Fase L): o
+  // balão não corta na borda nem some atrás do inspetor à direita.
+  const halfWidth = node.offsetWidth / 2;
+  const height = node.offsetHeight;
+  let x = Math.max(halfWidth + 8, Math.min(window.innerWidth - halfWidth - 8, pos.x));
+  if (!panel.hidden) {
+    const panelRect = panel.getBoundingClientRect();
+    if (panelRect.left > window.innerWidth / 2
+      && x + halfWidth > panelRect.left - 8
+      && panelRect.left - halfWidth - 8 >= halfWidth + 8) {
+      x = panelRect.left - halfWidth - 8;
+    }
+  }
+  const y = Math.max(height + 8, Math.min(window.innerHeight - 8, pos.y - liftPx));
+  node.style.transform = `translate(-50%, -100%) translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+}
+function updateSelectionOverlays(
+  anchor: PickResult | undefined,
+  positions: Map<string, GroundPoint>,
+) {
+  if (!world || photoMode || selectedFactory) {
+    selectedLabel.hidden = true;
+    decisionBalloon.hidden = true;
+    return;
+  }
+  // Dedupe (revisão pós-Fase L): prédio/obra/praça já têm placa +
+  // rótulo sprite 3D; o nome HTML só aparece onde não há sprite
+  // (pessoa, casa, lote, rua) — nada de três nomes empilhados.
+  const spriteAlreadyNames = selection?.type === "factory"
+    || selection?.type === "building" || selection?.type === "project"
+    || (selection?.type === "place" && selection.kind === "praca");
+  if (anchor && selection && !spriteAlreadyNames) {
+    const label = anchor.label;
+    if (selectedLabel.textContent !== label) selectedLabel.textContent = label;
+    projectOverlay(selectedLabel, anchor.anchor, anchor.anchor.height, 4);
+  } else {
+    selectedLabel.hidden = true;
+  }
+  // Balão: seguida manda; senão, a pessoa selecionada. Some sem ninguém.
+  const balloonId = followedResidentId
+    ?? (selection?.type === "resident" ? selection.id : undefined);
+  const resident = balloonId ? worldIndex.residentById.get(balloonId) : undefined;
+  if (!resident?.alive) {
+    decisionBalloon.hidden = true;
+    balloonTextKey = "";
+    return;
+  }
+  const key = `${resident.id}|${resident.thought}|${resident.destination ?? ""}|${resident.state}|${Math.round(resident.needs.hunger / 5)}|${Math.round(resident.needs.energy / 5)}|${Math.round(resident.money)}`;
+  if (key !== balloonTextKey) {
+    balloonTextKey = key;
+    decisionBalloon.textContent = decisionFor(world, worldIndex, resident).short;
+  }
+  const residentAnchor = selectionAnchor(
+    world, worldIndex, { type: "resident", id: resident.id }, positions,
+  );
+  if (residentAnchor) {
+    // Acima do nome quando é a mesma pessoa; direto sobre ela senão.
+    const sameAsSelection = selection?.type === "resident" && selection.id === resident.id;
+    projectOverlay(decisionBalloon, residentAnchor.anchor,
+      residentAnchor.anchor.height, sameAsSelection ? 30 : 6);
+  } else {
+    decisionBalloon.hidden = true;
+  }
+}
+
+let lastAnimateMs = performance.now();
+let bodyAllowedCache: {
+  at: number; x: number; z: number; budget: number; size: number;
+  allowed: Set<string>;
+} | undefined;
+
 function animate() {
   const now = performance.now();
+  const dtSeconds = Math.min(0.25, Math.max(0, (now - lastAnimateMs) / 1000));
+  lastAnimateMs = now;
   const renderTime = now - INTERPOLATION_DELAY_MS;
-  // Seguir pessoa (RF-32): a câmera acompanha a posição interpolada enquanto
-  // a pessoa está na cidade; dentro de fábrica/escola a vista fica onde está.
-  if (followedResidentId && !selectedFactory && world) {
-    const followed = world.residents.find((resident) => resident.id === followedResidentId);
+
+  if (selectFromUrlPending && world) {
+    const [kind, id] = selectFromUrlPending.split(":");
+    selectFromUrlPending = undefined;
+    if (kind === "praca") {
+      selection = { type: "place", kind: "praca", x: 0, z: 0, label: "Praça Central" };
+      openPanel("inspector");
+    } else if (kind === "resident" && id === "first-outside") {
+      const resident = worldIndex.aliveResidents.find(
+        (entry) => entry.location === "city" || entry.location === "plaza",
+      );
+      if (resident) selectAndOpen({ type: "resident", id: resident.id });
+    } else if (kind && id && ["resident", "factory", "house", "building", "project", "lot"].includes(kind)) {
+      selectAndOpen({ type: kind, id } as Selection);
+    }
+  }
+  // ?follow=1 (prints/aceitação): segue a primeira pessoa fora de prédio.
+  if (followFromUrlPending && world) {
+    const resident = worldIndex.aliveResidents.find(
+      (entry) => entry.location === "city" || entry.location === "plaza",
+    );
+    if (resident) {
+      followFromUrlPending = false;
+      followResident(resident.id);
+    }
+  }
+
+  // WASD/setas: pan contínuo na orientação da tela (qualquer azimute),
+  // velocidade proporcional ao zoom; Shift acelera.
+  if (heldPanKeys.size > 0 && !selectedFactory && dtSeconds > 0) {
+    const { toward, right } = groundBasis(mapCamera.azimuthDeg);
+    let dx = 0;
+    let dz = 0;
+    if (heldPanKeys.has("w") || heldPanKeys.has("arrowup")) { dx -= toward.x; dz -= toward.z; }
+    if (heldPanKeys.has("s") || heldPanKeys.has("arrowdown")) { dx += toward.x; dz += toward.z; }
+    if (heldPanKeys.has("d") || heldPanKeys.has("arrowright")) { dx += right.x; dz += right.z; }
+    if (heldPanKeys.has("a") || heldPanKeys.has("arrowleft")) { dx -= right.x; dz -= right.z; }
+    const length = Math.hypot(dx, dz);
+    if (length > 0) {
+      const speed = mapCamera.viewSize * 1.15 * dtSeconds / length;
+      mapCamera.panBy(dx * speed, dz * speed);
+    }
+  }
+
+  // Seguir pessoa com zona morta e suavização: fora, o ponto é ela;
+  // dentro de um prédio, a porta (o selo diz onde ela está). Pausado
+  // pelo arrasto, a câmera fica onde o observador deixou.
+  let followPoint: GroundPoint | undefined;
+  if (followedResidentId && !followPaused && !selectedFactory && world) {
+    const followed = worldIndex.residentById.get(followedResidentId);
     if (!followed || !followed.alive) {
-      followedResidentId = undefined;
-      updateFollowButton();
-    } else if (followed.location === "city" || followed.location === "plaza") {
-      const sample = samplePosition(`city:${followed.id}`, renderTime);
-      if (sample) {
-        viewTarget.set(sample.position.x, 0, sample.position.z);
-        applyView();
+      stopFollow();
+    } else {
+      const inside = insideInfoFor(followed);
+      if (inside) {
+        followPoint = inside.door;
+      } else {
+        const sample = samplePosition(`city:${followed.id}`, renderTime);
+        followPoint = sample
+          ? { x: sample.position.x, z: sample.position.z }
+          : { x: followed.position.x, z: followed.position.z };
       }
     }
   }
-  // Seguir veículo (RF-32, v0.49.0): a câmera acompanha o barco de comércio
-  // na posição que o `syncWorld` já aplicou na cena; dentro de fábrica a
-  // vista fica onde está (o barco só existe na cena da cidade).
-  if (followBoat && !selectedFactory && world) {
-    const boatObject = cityScene.getObjectByName("barco-comercio");
-    if (boatObject) {
-      viewTarget.set(boatObject.position.x, 0, boatObject.position.z);
-      applyView();
+  const cameraChanged = mapCamera.update(dtSeconds, now, followPoint);
+
+  // Fades dos níveis de leitura suavizados no tempo (~200 ms): mesmo um
+  // voo que cruza a fronteira de uma vez atravessa sem corte seco.
+  const fadeAlpha = viewOptions.reduceMotion || dtSeconds === 0
+    ? 1
+    : 1 - Math.exp(-dtSeconds / 0.07);
+  const bodyFadeTarget = bodyFadeFor(mapCamera.viewSize);
+  const detailFadeTarget = detailFadeFor(
+    mapCamera.viewSize,
+    detailDistanceForQuality(viewOptions.quality),
+    viewOptions.showDetail,
+  );
+  const previousBodyFade = currentBodyFade;
+  const previousDetailFade = currentDetailFade;
+  currentBodyFade += (bodyFadeTarget - currentBodyFade) * fadeAlpha;
+  currentDetailFade += (detailFadeTarget - currentDetailFade) * fadeAlpha;
+  if (Math.abs(bodyFadeTarget - currentBodyFade) < 0.005) currentBodyFade = bodyFadeTarget;
+  if (Math.abs(detailFadeTarget - currentDetailFade) < 0.005) currentDetailFade = detailFadeTarget;
+  const fadeChanged = currentBodyFade !== previousBodyFade
+    || currentDetailFade !== previousDetailFade;
+  if (cameraChanged || fadeChanged) applyView();
+  // Minimapa também por tempo (revisão pós-Fase L): com a câmera
+  // parada as pessoas não congelam — o throttle de ~12×/s mora no
+  // próprio draw().
+  minimap?.draw({
+    target: mapCamera.target,
+    viewSize: mapCamera.viewSize,
+    aspect: window.innerWidth / Math.max(1, window.innerHeight),
+    azimuthDeg: mapCamera.azimuthDeg,
+    bounds: mapCamera.bounds,
+    followedId: followedResidentId,
+  }, world);
+
+  // Orçamento de corpos desenhados por qualidade: sem instanciamento
+  // (Fase L), uma multidão de 500 corpos completos/silhuetas explodiria
+  // os draw calls. Os mais perto do foco ganham corpo; o resto vira
+  // ponto colorido por estado (nunca some da leitura).
+  const bodyBudget = viewOptions.quality === "baixo" ? 32
+    : viewOptions.quality === "medio" ? 60 : 110;
+  // Ranking por distância recalculado no máximo 4×/s (o que o
+  // relatório da Fase L prometia; revisão pós-L): entre recálculos o
+  // conjunto permitido é reusado — ninguém troca de LOD por 250 ms de
+  // atraso, e o sort sai do caminho quente do frame. Seguido/
+  // selecionado entram pela regra isFocus no laço abaixo, sem mutar
+  // o cache.
+  const cacheStale = !bodyAllowedCache
+    || now - bodyAllowedCache.at >= 250
+    || bodyAllowedCache.budget !== bodyBudget
+    || bodyAllowedCache.size !== worldIndex.aliveResidents.length
+    || Math.hypot(mapCamera.target.x - bodyAllowedCache.x,
+      mapCamera.target.z - bodyAllowedCache.z) > 12;
+  if (cacheStale) {
+    const outsideByDistance: Array<{ id: string; distance: number }> = [];
+    for (const resident of worldIndex.aliveResidents) {
+      if (!(resident.location === "city" || resident.location === "plaza")) continue;
+      const visual = cityWorkers.get(resident.id);
+      const point = visual
+        ? { x: visual.group.position.x, z: visual.group.position.z }
+        : resident.position;
+      outsideByDistance.push({
+        id: resident.id,
+        distance: Math.hypot(point.x - mapCamera.target.x, point.z - mapCamera.target.z),
+      });
     }
+    outsideByDistance.sort((a, b) => a.distance - b.distance);
+    bodyAllowedCache = {
+      at: now,
+      x: mapCamera.target.x,
+      z: mapCamera.target.z,
+      budget: bodyBudget,
+      size: worldIndex.aliveResidents.length,
+      allowed: new Set(outsideByDistance.slice(0, bodyBudget).map((entry) => entry.id)),
+    };
   }
+  const bodyAllowed = bodyAllowedCache!.allowed;
+  const lodByResidentId = new Map<string, string>();
+
   for (const [id, visual] of cityWorkers) {
+    const resident = worldIndex.residentById.get(id);
     const sample = samplePosition(`city:${id}`, renderTime);
-    // Fade de porta (Fase B): escala o boneco enquanto ele atravessa a
-    // porta; no fim do fade para dentro, esconde o boneco.
     const fade = doorFades.get(id);
     if (fade) {
       const progress = Math.min(1, (now - fade.start) / DOOR_FADE_MS);
@@ -1067,43 +2179,133 @@ function animate() {
       visual.group.scale.setScalar(Math.max(0.01, scale));
       if (progress >= 1) {
         doorFades.delete(id);
-        if (fade.entering) visual.group.visible = false;
-        else visual.group.scale.setScalar(1);
+        visual.group.scale.setScalar(1);
       }
     } else if (visual.group.scale.x !== 1) {
       visual.group.scale.setScalar(1);
     }
-    if (sample && visual.group.visible) {
+    const outside = Boolean(resident?.alive
+      && (resident.location === "city" || resident.location === "plaza"));
+    let visualSpeedMps = 0;
+    if (sample) {
       const previous = visual.group.position.clone();
       visual.group.position.copy(sample.position);
       const movement = visual.group.position.clone().sub(previous);
       if (movement.lengthSq() > 0.000001) {
         visual.group.rotation.y = Math.atan2(movement.x, movement.z);
+        visualSpeedMps = dtSeconds > 0 ? movement.length() / dtSeconds : 0;
+      } else if (resident?.queueBuildingId) {
+        // Fila virada para a porta (Fase K, §6.2), não para o nada.
+        const lot = lotById(resident.queueBuildingId);
+        if (lot) {
+          const door = doorForLot(lot);
+          visual.group.rotation.y = Math.atan2(
+            door.x - visual.group.position.x, door.z - visual.group.position.z);
+        }
       }
-      // Fase E: animação pelo estado atual e LOD pela distância à câmera.
-      const resident = world?.residents.find((item) => item.id === id);
-      if (resident) {
-        visual.setAnimationState(animationModeForState(sample.state, resident.thought),
-          { tired: resident.needs.energy < 30, profession: resident.profession });
+      if (resident && outside) {
+        visual.setAnimationState(
+          animationModeForState(sample.state, resident.thought, Boolean(resident.carrying)),
+          { tired: resident.needs.energy < 30, profession: resident.profession, gesture: gestureForResident(resident) });
+        visual.setCarrying(resident.carrying?.item);
       }
-      visual.setLod(lodForDistance(camera.position.distanceTo(visual.group.position), viewOptions.quality));
-      visual.animate(now, sample.moving);
+    }
+    // LOD por nível de leitura (§5): pessoa/rua corpo completo perto do
+    // foco, bairro silhueta com a cor da roupa, longe ponto. A distância
+    // efetiva mistura distância ao foco e tamanho da vista — sem isso,
+    // 200/500 bonecos sem instanciamento explodem os draw calls
+    // (instanciamento é a Fase L).
+    const focusDistance = Math.hypot(
+      visual.group.position.x - mapCamera.target.x,
+      visual.group.position.z - mapCamera.target.z,
+    );
+    let lod = lodForDistance(
+      focusDistance * 0.6 + mapCamera.viewSize * 0.7,
+      viewOptions.quality,
+    );
+    const isFocus = id === followedResidentId
+      || (selection?.type === "resident" && selection.id === id);
+    if (isFocus && lod === "point") lod = "silhouette";
+    if (!bodyAllowed.has(id) && !isFocus) lod = "point";
+    lodByResidentId.set(id, lod);
+    visual.setLod(lod);
+    visual.setFade(currentBodyFade);
+    // Nome flutuante só do selecionado/seguido (Fase J, §3.3): o nome
+    // de todo mundo na rua vira hover + clique. O rótulo HTML do
+    // selecionado cobre também prédio/casa/obra.
+    // Nome sprite só de quem é seguido e NÃO selecionado: o
+    // selecionado já tem nome HTML + balão (dedupe, revisão pós-L).
+    visual.setNameVisible(viewOptions.showNames
+      && id === followedResidentId
+      && !(selection?.type === "resident" && selection.id === id));
+    visual.group.visible = Boolean(resident?.alive)
+      && (outside || doorFades.has(id))
+      && currentBodyFade > 0.02
+      && lod !== "point";
+    if (sample && visual.group.visible) {
+      visual.animate(now, sample.moving, dtSeconds, visualSpeedMps);
     }
   }
-  // Longe (cidade ou mais): pessoas agregadas em pontos na posição interpolada.
+  // Rótulos com orçamento + clima com presença (Fase K), 1× por frame.
+  updateLabels(mapCamera.viewSize, viewOptions.showNames && !selectedFactory);
+  animateWeatherVisuals(now, dtSeconds, mapCamera.target, viewOptions.reduceMotion);
+  // Marcadores do filtro de destaque sobre quem se encaixa.
+  {
+    const bob = viewOptions.reduceMotion ? 0 : Math.sin(now / 320) * 0.18;
+    filterMarkers.forEach((marker, index) => {
+      const id = filterResidentIds[index];
+      if (!id || selectedFactory) {
+        marker.visible = false;
+        return;
+      }
+      const resident = worldIndex.residentById.get(id);
+      if (!resident?.alive) {
+        marker.visible = false;
+        return;
+      }
+      const sample = samplePosition(`city:${id}`, renderTime);
+      const position = sample?.position
+        ?? new THREE.Vector3(resident.position.x, 0, resident.position.z);
+      marker.position.set(position.x, 2.7 + bob, position.z);
+      marker.rotation.y = viewOptions.reduceMotion ? 0 : now / 600;
+      marker.visible = true;
+    });
+    // Anel de seleção no chão, do tamanho da pegada do selecionado
+    // (pessoa, casa, prédio, obra, lote, praça) — Fase J, §3.3.
+    // Uma leitura de posições por frame serve anel, nome e balão.
+    const positions = visualPositions();
+    const anchor = world && selection && !selectedFactory && !photoMode
+      ? selectionAnchor(world, worldIndex, selection, positions)
+      : undefined;
+    selectionRing.visible = Boolean(anchor);
+    if (anchor) {
+      selectionRing.position.set(anchor.anchor.x, 0.06, anchor.anchor.z);
+      selectionRing.scale.set(anchor.ring.w / 2, anchor.ring.d / 2, 1);
+    }
+    updateSelectionOverlays(anchor, positions);
+  }
+  // Pessoas como pontos coloridos por estado: todo mundo no nível
+  // cidade (opacidade cruzada com os corpos, fade da §5) e, nos outros
+  // níveis, quem ficou fora do orçamento de corpos perto do foco.
   if (aggregatePoints.visible && world) {
     const positions = aggregateGeometry.getAttribute("position") as THREE.BufferAttribute;
+    const colors = aggregateGeometry.getAttribute("color") as THREE.BufferAttribute;
     let count = 0;
     for (const resident of world.residents) {
       if (!resident.alive || count >= MAX_AGGREGATE_POINTS) continue;
       if (!(resident.location === "city" || resident.location === "plaza")) continue;
+      if (currentBodyFade >= 0.98 && lodByResidentId.get(resident.id) !== "point") continue;
       const sample = samplePosition(`city:${resident.id}`, renderTime);
       const point = sample?.position ?? new THREE.Vector3(resident.position.x, 0, resident.position.z);
       positions.setXYZ(count, point.x, 0.6, point.z);
+      const color = AGGREGATE_STATE_COLORS[sample?.state ?? resident.state]
+        ?? AGGREGATE_STATE_COLORS.idle;
+      colors.setXYZ(count, color.r, color.g, color.b);
       count += 1;
     }
     aggregateGeometry.setDrawRange(0, count);
     positions.needsUpdate = true;
+    colors.needsUpdate = true;
   }
   for (const [id, visual] of interiorWorkerVisuals) {
     const sample = samplePosition(`interior:${id}`, renderTime);
@@ -1114,10 +2316,10 @@ function animate() {
       if (movement.lengthSq() > 0.000001) {
         visual.group.rotation.y = Math.atan2(movement.x, movement.z);
       }
-      visual.animate(now, sample.moving);
+      visual.animate(now, sample.moving, dtSeconds, 0);
     }
   }
-  // Chuva (RF-31, v0.26.0): gotas caem e renascem no topo; só na cena da cidade.
+  // Chuva (RF-31): gotas caem e renascem no topo; só na cena da cidade.
   if (rainPoints.visible && activeScene === cityScene) {
     const deltaSeconds = Math.min(0.05, (now - lastRainFrameMs) / 1000);
     const positions = rainGeometry.getAttribute("position") as THREE.BufferAttribute;
@@ -1131,6 +2333,8 @@ function animate() {
   }
   lastRainFrameMs = now;
   renderer.render(activeScene, camera);
+  perfPanel.recordFrame(performance.now(),
+    renderer.info.render.calls, renderer.info.render.triangles);
   requestAnimationFrame(animate);
 }
 animate();

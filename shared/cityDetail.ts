@@ -179,8 +179,8 @@ export function buildingDetailForId(id: string, name: string): BuildingDetail {
 export type TreeSpecies = "ipe" | "jacaranda" | "palmeira" | "pinheiro" | "redonda";
 export const TREE_SPECIES: TreeSpecies[] = ["ipe", "jacaranda", "palmeira", "pinheiro", "redonda"];
 export const TREE_CANOPY_COLORS: Record<TreeSpecies, number> = {
-  ipe: 0xf9d423,
-  jacaranda: 0x8e44ad,
+  ipe: 0xe6c34a,
+  jacaranda: 0x9b7ebd,
   palmeira: 0x43a047,
   pinheiro: 0x2e7d32,
   redonda: 0x388e3c,
@@ -204,14 +204,20 @@ export function hydrantPositions(): StreetLampPosition[] {
   return spots.filter((spot) => !isInsideFootprint(spot.x, spot.z, 0.5));
 }
 
-/** Faixas de pedestre (Fase E, §8.3.3): cruzamentos da grade onde a faixa
- *  atravessa a pista — o cliente desenha listras brancas no chão. */
+/** Faixas de pedestre (Fase E; redesenhadas na Fase K): nos braços dos
+ *  cruzamentos da praça e em frente a escola/padaria/posto/mercado —
+ *  banda de ~3 m sobre a pista, não o cruzamento inteiro. `axis` é o
+ *  eixo da rua atravessada ("x" = rua leste-oeste, anda-se norte-sul). */
 export function crosswalkPositions(): Array<{ x: number; z: number; axis: "x" | "z" }> {
   return [
-    { x: -26, z: -21, axis: "x" },
-    { x: 26, z: 21, axis: "x" },
-    { x: -26, z: 21, axis: "z" },
-    { x: 26, z: -21, axis: "z" },
+    { x: -19, z: -21, axis: "x" },
+    { x: 19, z: 21, axis: "x" },
+    { x: -26, z: -14, axis: "z" },
+    { x: 26, z: 14, axis: "z" },
+    { x: 46, z: -21, axis: "x" },
+    { x: 48, z: 21, axis: "x" },
+    { x: -61, z: -21, axis: "x" },
+    { x: -62, z: 21, axis: "x" },
   ];
 }
 
@@ -429,4 +435,86 @@ export function isInsideFootprint(x: number, z: number, margin: number): boolean
   return buildingFootprints().some((footprint) =>
     Math.abs(x - footprint.x) <= footprint.halfWidth + margin
     && Math.abs(z - footprint.z) <= footprint.halfDepth + margin);
+}
+
+// --- Fase K (PLANO-HUD §6): identidade de função, desgaste e praça ---
+
+/** Função legível de um prédio: o que a forma precisa dizer antes do
+ *  rótulo. `features` são as peças que o cliente desenha (toldo, vitrine,
+ *  chaminé, cruz, quadra...); duas funções nunca têm o mesmo conjunto. */
+export type BuildingFunction =
+  | "padaria" | "mercado" | "escola" | "posto" | "usina" | "oficina"
+  | "fazenda" | "mata" | "pedreira" | "hospital" | "prefeitura"
+  | "faculdade" | "templo" | "delegacia" | "bombeiros" | "generico";
+
+export interface BuildingIdentity {
+  fn: BuildingFunction;
+  /** Cor de assinatura da fachada/placa (sempre com forma junto). */
+  accent: number;
+  features: readonly string[];
+}
+
+const BUILDING_IDENTITIES: Record<BuildingFunction, BuildingIdentity> = {
+  padaria: { fn: "padaria", accent: 0xc0392b, features: ["toldo-listrado", "vitrine-quente", "placa-pao", "chamine-forno", "caixas-pao"] },
+  mercado: { fn: "mercado", accent: 0x2e7d32, features: ["toldo-longo", "vitrine-larga", "caixas-producao", "placa-verde"] },
+  escola: { fn: "escola", accent: 0x1565c0, features: ["mastro-bandeira", "relogio-fachada", "marquise-entrada", "cerca-baixa", "quadra-patio"] },
+  posto: { fn: "posto", accent: 0xd32f2f, features: ["cruz-vermelha", "faixa-branca", "marquise-entrada", "placa-cruz"] },
+  usina: { fn: "usina", accent: 0xf9a825, features: ["chamine-listrada", "torres-transmissao", "transformadores", "placa-raio"] },
+  oficina: { fn: "oficina", accent: 0x546e7a, features: ["porta-enrolar", "pilha-pneus", "placa-engrenagem", "tambores"] },
+  fazenda: { fn: "fazenda", accent: 0x7cb342, features: ["celeiro", "silo", "cerca-campo", "fileiras-plantio"] },
+  mata: { fn: "mata", accent: 0x2e7d32, features: ["arvores", "pilha-troncos", "tocos"] },
+  pedreira: { fn: "pedreira", accent: 0x90a4ae, features: ["rochas", "rampa-trasbordo", "faixas-alerta"] },
+  hospital: { fn: "hospital", accent: 0xd32f2f, features: ["cruz-vermelha", "faixa-branca", "marquise-entrada"] },
+  prefeitura: { fn: "prefeitura", accent: 0x1565c0, features: ["colunas", "mastro-bandeira", "frontao"] },
+  faculdade: { fn: "faculdade", accent: 0x6a1b9a, features: ["colunas", "frontao", "relogio-fachada"] },
+  templo: { fn: "templo", accent: 0xf9a825, features: ["torre-sino", "janela-arco"] },
+  delegacia: { fn: "delegacia", accent: 0x283593, features: ["faixa-azul", "placa-escudo", "cerca-baixa"] },
+  bombeiros: { fn: "bombeiros", accent: 0xc62828, features: ["portao-largo-vermelho", "torre-sino"] },
+  generico: { fn: "generico", accent: 0x607d8b, features: ["placa-nome", "vitrine"] },
+};
+
+/** Identidade pelo id do kit ou pelo tipo do prédio de crescimento. */
+export function buildingIdentityFor(idOrKind: string): BuildingIdentity {
+  return BUILDING_IDENTITIES[idOrKind as BuildingFunction] ?? BUILDING_IDENTITIES.generico;
+}
+
+/**
+ * Desgaste visível da casa conforme a condição (Fase K, §6.1): a
+ * dessaturação antiga (máx. 0,55) não lia de longe. Agora a parede e o
+ * telhado cinzentam mais e manchas de umidade aparecem na fachada —
+ * casa a 60 de condição já lê "precisando de reforma" do bairro, casa
+ * nova (100) não muda nada. Curva pura, testável sem navegador.
+ */
+export interface HouseWear {
+  /** 0 = nova, 1 = degradada. */
+  amount: number;
+  /** Quanto a cor da parede mistura para o cinza-marrom (0–0,85). */
+  wallLerp: number;
+  /** Quanto a cor do telhado mistura para o cinza (0–0,7). */
+  roofLerp: number;
+  /** Opacidade das manchas da fachada (0 abaixo de 75 de condição). */
+  stainOpacity: number;
+}
+
+export function houseWearForCondition(condition: number): HouseWear {
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(condition) ? condition : 100));
+  const amount = (100 - clamped) / 100;
+  return {
+    amount,
+    wallLerp: Math.min(0.85, amount * 1.15),
+    roofLerp: Math.min(0.7, amount * 0.95),
+    stainOpacity: clamped >= 75 ? 0 : Math.min(0.55, (75 - clamped) / 75),
+  };
+}
+
+/** Árvores da praça (Fase K): cantos e meios de borda, fora dos caminhos
+ *  em cruz, da fonte, da quadra (oeste) e do parquinho (leste) — sombra
+ *  desenhada como lugar, com banco embaixo de duas delas. */
+export function plazaTreePositions(): Array<{ x: number; z: number; species: TreeSpecies }> {
+  const { x: cx, z: cz } = cityLayout.plaza;
+  const spots: Array<[number, number, TreeSpecies]> = [
+    [-17, -12, "ipe"], [17, -12, "jacaranda"], [-17, 12, "jacaranda"], [17, 12, "ipe"],
+    [-8, -12.5, "redonda"], [8, 12.5, "redonda"], [-8, 12.5, "palmeira"], [8, -12.5, "palmeira"],
+  ];
+  return spots.map(([dx, dz, species]) => ({ x: cx + dx, z: cz + dz, species }));
 }

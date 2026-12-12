@@ -27,7 +27,7 @@ export function createFactoryInterior(layout: FactoryLayout, factory?: Factory) 
   scene.add(box(0.3, 3.6, 11.5, 0x95a5a6, -8.5, 0));
   scene.add(box(0.3, 3.6, 11.5, 0x95a5a6, 8.5, 0));
 
-  const title = createLabel(factory ? `${factory.name} · R$ ${Math.round(factory.money)}` : layout.name, 1.05);
+  const title = createLabel(factory ? `${factory.name} · R$ ${Math.round(factory.money)}` : layout.name, 1.05, "interior", true);
   title.position.set(0, 4.35, -4.8);
   scene.add(title);
 
@@ -42,7 +42,7 @@ export function createFactoryInterior(layout: FactoryLayout, factory?: Factory) 
     const progress = box(Math.max(.04, 1.84 * machine.progress), .11, .1, 0x69f0ae, x - .92 + (1.84 * machine.progress) / 2, -1.86);
     progress.position.y = 2.1;
     scene.add(progress);
-    const label = createLabel(machine.name, .5);
+    const label = createLabel(machine.name, .5, "interior");
     label.position.set(x, 2.72, -2.9);
     scene.add(label);
   });
@@ -59,7 +59,7 @@ export function createFactoryInterior(layout: FactoryLayout, factory?: Factory) 
   door.name = "exit-door";
   door.userData.exitDoor = true;
   scene.add(door);
-  const doorLabel = createLabel("Sair", .55);
+  const doorLabel = createLabel("Sair", .55, "interior");
   doorLabel.position.set(0, 3.05, 5.35);
   scene.add(doorLabel);
   return scene;

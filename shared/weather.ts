@@ -74,3 +74,35 @@ export function lampGlowFactorFor(weather: DayWeather): number {
     default: return 1;
   }
 }
+
+// --- Fase K (PLANO-HUD §6.1): clima com presença visual ---
+// Regras puras do que o cliente desenha: sombra de nuvem passando,
+// poça/reflexo na rua quando chove e vento nas árvores. Leitura do
+// clima, nunca escondendo informação: opacidades têm teto baixo.
+
+/** Opacidade da sombra de nuvem que atravessa a cidade (0–0,34). */
+export function cloudShadowOpacityFor(weather: DayWeather): number {
+  switch (weather.kind) {
+    case "rain": return 0.22 + weather.intensity * 0.12;
+    case "cloudy": return 0.14 + weather.intensity * 0.14;
+    case "fog": return 0.1 + weather.intensity * 0.08;
+    default: return 0.07; // nuvem isolada em dia limpo, bem leve
+  }
+}
+
+/** Opacidade das poças na rua (só com chuva; 0 nos outros climas). */
+export function puddleOpacityFor(weather: DayWeather): number {
+  if (weather.kind !== "rain") return 0;
+  return 0.35 + weather.intensity * 0.4;
+}
+
+/** Amplitude do balanço das copas (radianos): brisa sempre, vento com
+ *  chuva/nublado. Teto baixo para não virar desenho animado. */
+export function windAmplitudeFor(weather: DayWeather): number {
+  switch (weather.kind) {
+    case "rain": return 0.035 + weather.intensity * 0.045;
+    case "cloudy": return 0.02 + weather.intensity * 0.025;
+    case "fog": return 0.008;
+    default: return 0.014;
+  }
+}

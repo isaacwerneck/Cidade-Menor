@@ -222,6 +222,7 @@ import {
   let insideFootprint = 0;
   let insideFootprintDetail = "";
   let outsideNotWalkable = 0;
+  let outsideNotWalkableDetail = "";
   let maxTickMs = 0;
   let queueTicks = 0;
   let shopTicks = 0;
@@ -270,6 +271,9 @@ import {
       // de casa está fora da rua/calçada/praça/porta.
       if (tick % 100 === 0 && !isWalkablePoint(resident.position.x, resident.position.z)) {
         outsideNotWalkable += 1;
+        if (!outsideNotWalkableDetail) {
+          outsideNotWalkableDetail = `${resident.name} (${resident.state}/${resident.destination ?? "-"}, "${resident.thought}") em (${resident.position.x.toFixed(3)},${resident.position.z.toFixed(3)}) no tick ${world.tick} (dia ${world.day}), fila=${resident.queueBuildingId ?? "-"}:${resident.queueSlot ?? "-"}, path=${JSON.stringify(resident.path.slice(0, 3).map((point) => [Number(point.x.toFixed(2)), Number(point.z.toFixed(2))]))}`;
+        }
       }
     }
     for (let i = 0; i < outdoor.length; i += 1) {
@@ -316,7 +320,7 @@ import {
   assert.ok(minPair >= MIN_PAIR_DISTANCE_M,
     `30 dias: menor distância entre pessoas fora de fila foi ${minPair.toFixed(3)} m (${minPairDetail})`);
   assert.equal(insideFootprint, 0, `30 dias: ${insideFootprint} amostras fora de casa dentro de prédio (${insideFootprintDetail})`);
-  assert.equal(outsideNotWalkable, 0, "30 dias: ninguém fora de casa fora da rua/calçada/praça/porta (amostragem 1/100)");
+  assert.equal(outsideNotWalkable, 0, `30 dias: ${outsideNotWalkable} amostras fora de casa fora da rua/calçada/praça/porta (amostragem 1/100; primeira: ${outsideNotWalkableDetail})`);
   assert.ok(maxSchoolWait <= 600, `30 dias: espera máxima na fila da escola foi ${maxSchoolWait} ticks`);
   assert.ok(maxShopWait <= 240, `30 dias: espera máxima na fila da loja foi ${maxShopWait} ticks`);
   assert.ok(queueTicks > 0, "30 dias: ninguém esperou em fila (a fila nunca foi usada)");

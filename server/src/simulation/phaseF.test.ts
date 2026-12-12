@@ -32,7 +32,10 @@ function stockUp(world: WorldState): void {
   if (pedreira) pedreira.inventory.pedra = 100;
 }
 
-/** Enche todas as casas do kit (5 moradores cada), como world.test.ts. */
+/** Enche todas as casas do kit (5 moradores cada), como world.test.ts.
+ *  Clone profundo: spread raso compartilhava `position`/`path` entre os
+ *  clones (cinco pessoas, um corpo só) e o invariante de distância
+ *  media o fixture, não o modelo — achado da Fase L (v2.0.0). */
 function fillHouses(world: WorldState, prefix: string, exceptHomeId?: string): void {
   const template = world.residents[0];
   let seq = 0;
@@ -41,7 +44,7 @@ function fillHouses(world: WorldState, prefix: string, exceptHomeId?: string): v
     const current = world.residents.filter((r) => r.alive && r.homeId === house.id).length;
     for (let i = current; i < 5; i += 1) {
       seq += 1;
-      world.residents.push({ ...template, id: `${prefix}-${house.id}-${seq}`, alive: true, homeId: house.id });
+      world.residents.push({ ...structuredClone(template), id: `${prefix}-${house.id}-${seq}`, alive: true, homeId: house.id });
     }
   }
 }
@@ -53,7 +56,7 @@ function setupHomelessCouple(world: WorldState): { daughter: Resident; sonInLaw:
   const father = world.residents[1];
   fillHouses(world, "filler-f", mother.homeId);
   const daughter: Resident = {
-    ...mother,
+    ...structuredClone(mother),
     id: "resident-couple-daughter-f",
     name: "Filha Casal F",
     sex: "F",
@@ -69,7 +72,7 @@ function setupHomelessCouple(world: WorldState): { daughter: Resident; sonInLaw:
     movedOutDay: undefined,
   };
   const sonInLaw: Resident = {
-    ...father,
+    ...structuredClone(father),
     id: "resident-couple-son-in-law-f",
     name: "Genro Casal F",
     sex: "M",
@@ -429,7 +432,7 @@ function buildStressWorld(seed: number, extra: number): WorldState {
     if (row >= 36) break;
     if (!isWalkablePoint(x, z)) continue;
     world.residents.push({
-      ...template,
+      ...structuredClone(template),
       id: `resident-stress-${placed}`,
       name: `Estresse ${placed}`,
       ageYears: 25,

@@ -1334,3 +1334,28 @@ export function visualSignatureFor(
     outfit.style,
   ].join("|");
 }
+
+/**
+ * Assinatura da silhueta (Fase K, §6.2): o que se lê no nível bairro,
+ * sem nome — porte/altura, cor e corte do cabelo, cor dominante da
+ * roupa de cima e de baixo e chapéu. É o subconjunto da assinatura
+ * visual completa que o corpo simplificado desenha; o teste da Fase K
+ * exige 20 assinaturas distintas para os 20 moradores do kit.
+ */
+export function silhouetteSignatureFor(
+  appearance: Appearance,
+  outfit: Outfit,
+  ageYears: number,
+): string {
+  const proportions = proportionsForAge(ageYears, appearance.build);
+  return [
+    ageGroupForAge(ageYears),
+    proportions.height.toFixed(2),
+    appearance.build,
+    appearance.hairColor,
+    appearance.haircut,
+    outfit.top,
+    outfit.bottom,
+    outfit.hat,
+  ].join("|");
+}

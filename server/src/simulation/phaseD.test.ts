@@ -50,7 +50,7 @@ function fillHouses(world: WorldState, prefix: string, exceptHomeId?: string): v
     const current = world.residents.filter((r) => r.alive && r.homeId === house.id).length;
     for (let i = current; i < 5; i += 1) {
       seq += 1;
-      world.residents.push({ ...template, id: `${prefix}-${house.id}-${seq}`, alive: true, homeId: house.id });
+      world.residents.push({ ...structuredClone(template), id: `${prefix}-${house.id}-${seq}`, alive: true, homeId: house.id });
     }
   }
 }
@@ -63,7 +63,7 @@ function setupHomelessCouple(world: WorldState): { daughter: Resident; sonInLaw:
   const father = world.residents[1];
   fillHouses(world, "filler-d", mother.homeId);
   const daughter: Resident = {
-    ...mother,
+    ...structuredClone(mother),
     id: "resident-couple-daughter",
     name: "Filha Casal D",
     sex: "F",
@@ -79,7 +79,7 @@ function setupHomelessCouple(world: WorldState): { daughter: Resident; sonInLaw:
     movedOutDay: undefined,
   };
   const sonInLaw: Resident = {
-    ...father,
+    ...structuredClone(father),
     id: "resident-couple-son-in-law",
     name: "Genro Casal D",
     sex: "M",

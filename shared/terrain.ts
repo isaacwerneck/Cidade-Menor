@@ -820,47 +820,62 @@ export function walkingMinutesBetween(a: Position, b: Position): number {
   return travelTimeMinutes(distanceMeters(a, b), "pe");
 }
 
-// --- Zoom por níveis tipo mapa (Fase 0.5, RF-24; v0.16.0) ---
-// O zoom muda só a leitura do observador, nunca a simulação. Longe, as
-// pessoas são agregadas em pontos/fluxos em vez de corpos detalhados.
+// --- Zoom contínuo com níveis de leitura (Fase I do PLANO-HUD §5, v1.7.0) ---
+// O zoom é contínuo e muda só a leitura do observador, nunca a simulação.
+// Os níveis são faixas de meia-altura visível (viewSize, em metros) que
+// mudam o que é desenhado, com fade cruzado entre representações (o fade
+// mora no cliente, em client/src/camera.ts). Os níveis antigos
+// arquipélago/ilha/prédio saíram: o afastamento máximo agora enquadra a
+// cidade crescida + margem (limite dinâmico calculado no cliente a partir
+// dos limites urbanos reais), e o mínimo de ~3,5 m mostra a roupa.
 
-export type ZoomLevelId = "arquipelago" | "ilha" | "cidade" | "bairro" | "rua" | "predio";
+export type ZoomLevelId = "cidade" | "bairro" | "rua" | "pessoa";
 
 export interface ZoomLevel {
   id: ZoomLevelId;
   label: string;
-  /** Metade da altura visível em unidades internas (viewSize da câmera ortográfica). */
+  /** Metade da altura visível em metros (viewSize da câmera ortográfica). */
   minViewSize: number;
   maxViewSize: number;
-  /** Longe: pessoas viram pontos agregados, sem corpo/nome detalhado. */
+  /** Longe: pessoas viram pontos coloridos por estado, sem corpo/nome. */
   aggregate: boolean;
 }
 
-export const MIN_VIEW_SIZE = 4;
-export const MAX_VIEW_SIZE = 260;
+/** Mínimo do zoom: ~3,5 m de meia-altura — perto o bastante para ver a roupa. */
+export const MIN_VIEW_SIZE = 3.5;
+/** Teto absoluto de segurança; o máximo útil é dinâmico (cidade + margem,
+ *  e em tela retrato enquadrar a largura pede viewSize maior que 140). */
+export const MAX_VIEW_SIZE = 340;
 
-/** Níveis de zoom em metros (Fase A): a cidade tem 400×300 m, então o nível
- *  "cidade" cobre o núcleo inteiro (50–120 m de meia-altura visível) e o
- *  "arquipélago" mostra a cidade com o entorno. A ilha em km é camada macro
- *  separada (mapa-múndi), fora destes níveis por enquanto. */
+/** Níveis de leitura do PLANO-HUD §5: cidade 60–140 m, bairro 25–60,
+ *  rua 10–25, pessoa 4–10 (o mínimo de 3,5 fica dentro de "pessoa"). */
 export const ZOOM_LEVELS: ZoomLevel[] = [
-  { id: "arquipelago", label: "arquipélago", minViewSize: 200, maxViewSize: MAX_VIEW_SIZE, aggregate: true },
-  { id: "ilha", label: "ilha", minViewSize: 120, maxViewSize: 200, aggregate: true },
-  { id: "cidade", label: "cidade", minViewSize: 50, maxViewSize: 120, aggregate: true },
-  { id: "bairro", label: "bairro", minViewSize: 20, maxViewSize: 50, aggregate: false },
-  { id: "rua", label: "rua", minViewSize: 8, maxViewSize: 20, aggregate: false },
-  { id: "predio", label: "prédio", minViewSize: MIN_VIEW_SIZE, maxViewSize: 8, aggregate: false },
+  { id: "cidade", label: "cidade", minViewSize: 60, maxViewSize: MAX_VIEW_SIZE, aggregate: true },
+  { id: "bairro", label: "bairro", minViewSize: 25, maxViewSize: 60, aggregate: false },
+  { id: "rua", label: "rua", minViewSize: 10, maxViewSize: 25, aggregate: false },
+  { id: "pessoa", label: "pessoa", minViewSize: MIN_VIEW_SIZE, maxViewSize: 10, aggregate: false },
 ];
 
-export function clampViewSize(viewSize: number): number {
+/** Limita o viewSize entre o mínimo de leitura e um máximo (dinâmico no
+ *  cliente: o que enquadra a cidade crescida + margem na tela atual). */
+export function clampViewSize(viewSize: number, maxViewSize: number = MAX_VIEW_SIZE): number {
   if (!Number.isFinite(viewSize)) return MIN_VIEW_SIZE;
-  return Math.max(MIN_VIEW_SIZE, Math.min(MAX_VIEW_SIZE, viewSize));
+  const max = Number.isFinite(maxViewSize)
+    ? Math.max(MIN_VIEW_SIZE, Math.min(MAX_VIEW_SIZE, maxViewSize))
+    : MAX_VIEW_SIZE;
+  return Math.max(MIN_VIEW_SIZE, Math.min(max, viewSize));
 }
 
 export function zoomLevelForViewSize(viewSize: number): ZoomLevel {
   const size = clampViewSize(viewSize);
-  return ZOOM_LEVELS.find((level) => size >= level.minViewSize && size < level.maxViewSize)
-    ?? ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
+  // Fronteiras: cada nível inclui o seu piso e exclui o teto, EXCETO o
+  // nível mais afastado ("cidade"), que inclui o teto absoluto — sem
+  // isso, viewSize exatamente no MAX_VIEW_SIZE (340, o que "ver cidade"
+  // pede no celular retrato) caía no fallback e o HUD dizia "pessoa".
+  // O fallback é "cidade" (o nível do teto), nunca "pessoa".
+  return ZOOM_LEVELS.find((level, index) => size >= level.minViewSize
+    && (index === 0 ? size <= level.maxViewSize : size < level.maxViewSize))
+    ?? ZOOM_LEVELS[0];
 }
 
 /** Largura visível em metros para um viewSize e proporção da tela (HUD/escala). */

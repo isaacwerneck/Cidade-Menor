@@ -37,7 +37,9 @@ Um comando sobe três coisas:
 
 ## Como jogar/observar
 
-- A cidade roda sozinha no servidor e salva em `data/world.json`.
+- A cidade roda sozinha no servidor e salva em `data/world.json`. Versão atual: **2.0.0** (redesign do HUD completo, fases G–L — ver `docs/RELATORIO-HUD.md`).
+- HUD novo: relógio/resumo/alertas sempre visíveis, dashboard em tela específica (botão Dashboard ou tecla `B`), busca (`/`), camadas (`C`), opções de qualidade/tema (`O`), modo foto (`P`) e painel de performance (`F2`).
+- Câmera de mapa: arrastar move, scroll aproxima/afasta sem degraus (pessoa → rua → bairro → cidade; o afastamento máximo enquadra a cidade crescida + margem), duplo clique foca, minimapa no canto e "Ver cidade" volta ao núcleo. Clique em pessoa, casa, empresa, obra ou lote abre o inspetor com a decisão atual explicada; seguir pessoa acompanha pela cidade.
 - Clique numa fábrica para entrar no interior; `Esc` ou a porta verde volta para a cidade.
 - Moradores têm nome, barra de felicidade, casa, emprego, personalidade, energia, fome, diversão e vida social.
 - Cada pessoa tem idade, estágio de vida (criança → idoso), saúde e expectativa de vida; faz aniversário, se aposenta aos 65 e o calendário mostra ano, mês e estação. Save v4 migra o save v3 sem apagar a cidade.
@@ -114,7 +116,11 @@ O teste simula vários dias e confere produção, vendas, felicidade, necessidad
 
 ## API do servidor (127.0.0.1:2567)
 
-- `GET /api/world` — o mundo atual (JSON, `version: 1`).
+- `GET /api/world` — o mundo atual (JSON, `version: 1`). Responde com
+  `ETag`; com `If-None-Match` igual ao estado atual devolve `304` sem
+  corpo (o cliente usa isso para não reparsear o mundo pausado).
+  `GET /api/reference-world?people=20|200|500` devolve as cenas de
+  referência de performance, também com `ETag`/`304`.
 - `POST /api/control` — `{"action":"pause" | "resume" | "speed" | "reset"}`.
   `speed` aceita 1, 2, 4 ou 6. **Reset exige confirmação explícita:**
   `{"action":"reset","confirm":true}` — sem `"confirm":true` o servidor

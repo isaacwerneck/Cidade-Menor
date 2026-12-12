@@ -1,5 +1,6 @@
 import {
-  allDoors, buildingFootprints, cityLayout, isInsideLot, isOnPlazaPath, isOnSidewalk, isOnStreet, lotById,
+  allDoors, buildingFootprints, cityLayout, isInsideLot, isOnPlazaPath, isOnSidewalk, isOnStreet,
+  lotById, lots, streets, STREET_HALF_CORRIDOR_M,
 } from "./layout";
 import type { Position } from "./types";
 
@@ -56,6 +57,7 @@ const plaza = cityLayout.plaza;
  *  não acharia a porta dela. Barato (~480 mil células) e chamado só
  *  quando um lote muda, nunca por tick. */
 export function rebuildNavigationGrid() {
+  segmentRectCache = undefined;
   const freshFootprints = buildingFootprints();
   footprints.splice(0, footprints.length, ...freshFootprints);
   doors = allDoors();
@@ -175,19 +177,173 @@ function nearestFreeCell(col: number, row: number): { col: number; row: number }
   return { col, row };
 }
 
-/** Segmento caminhável do início ao fim? Amostrado a cada 0,25 m na grade:
- *  um atalho que cortasse o canto de um lote falha aqui, mesmo que o A*
- *  célula a célula não o pegasse. A amostragem lê a grade pré-computada
- *  (O(1) por ponto), não a regra pura — é o trecho quente do suavizador. */
-function segmentWalkable(from: Position, to: Position): boolean {
-  const distance = Math.hypot(to.x - from.x, to.z - from.z);
-  const steps = Math.max(1, Math.ceil(distance / 0.25));
-  for (let i = 0; i <= steps; i += 1) {
-    const t = i / steps;
-    const cell = cellOf({ x: from.x + (to.x - from.x) * t, z: from.z + (to.z - from.z) * t });
-    if (!cellWalkable(cell.col, cell.row)) return false;
+/**
+ * Segmento caminhável do início ao fim — EXATO, por intervalos
+ * (revisão pós-Fase L). A versão anterior amostrou a grade de 0,5 m:
+ * no canto onde dois corredores de rua se cruzam existe um entalhe
+ * fora de caminho de ~0,1 m (ex.: x>31,5 e z<15,5, entre a Rua do
+ * Comércio e a Rua da Praça Sul) que a amostragem por centro de
+ * célula não via — o suavizador cortava o canto e, raramente, a
+ * pessoa pousava fora da rua/calçada/praça/porta (flaky da Fase B:
+ * 1 amostra em 30 dias, reproduzido em 4 de 8 caçadas tick a tick).
+ *
+ * Aqui o segmento é coberto por intervalos do parâmetro t∈[0,1]:
+ * permitidos = praça (menos pegadas+folga) ∪ corredores de rua ∪
+ * discos de porta, sempre menos lotes e sítios de recurso — a mesma
+ * regra pura de `isWalkablePoint`, sem amostragem. Um corte de canto
+ * de qualquer tamanho falha.
+ */
+interface SegmentRect { minX: number; maxX: number; minZ: number; maxZ: number }
+let segmentRectCache: {
+  plaza: SegmentRect;
+  streets: SegmentRect[];
+  forbidden: SegmentRect[];
+  plazaBlocked: SegmentRect[];
+} | undefined;
+
+function segmentRects() {
+  if (!segmentRectCache) {
+    segmentRectCache = {
+      plaza: {
+        minX: plaza.x - plaza.w / 2 - 1, maxX: plaza.x + plaza.w / 2 + 1,
+        minZ: plaza.z - plaza.d / 2 - 1, maxZ: plaza.z + plaza.d / 2 + 1,
+      },
+      streets: streets.map((street) => street.axis === "x"
+        ? {
+          minX: street.from, maxX: street.to,
+          minZ: street.at - STREET_HALF_CORRIDOR_M,
+          maxZ: street.at + STREET_HALF_CORRIDOR_M,
+        }
+        : {
+          minX: street.at - STREET_HALF_CORRIDOR_M,
+          maxX: street.at + STREET_HALF_CORRIDOR_M,
+          minZ: street.from, maxZ: street.to,
+        }),
+      forbidden: [
+        ...lots.filter((lot) => lot.use !== "praça").map((lot) => ({
+          minX: lot.x - lot.w / 2, maxX: lot.x + lot.w / 2,
+          minZ: lot.z - lot.d / 2, maxZ: lot.z + lot.d / 2,
+        })),
+        ...footprints.filter((fp) => lotById(fp.id) === undefined).map((fp) => ({
+          minX: fp.x - fp.halfWidth, maxX: fp.x + fp.halfWidth,
+          minZ: fp.z - fp.halfDepth, maxZ: fp.z + fp.halfDepth,
+        })),
+      ],
+      plazaBlocked: footprints.map((fp) => ({
+        minX: fp.x - fp.halfWidth - MARGIN, maxX: fp.x + fp.halfWidth + MARGIN,
+        minZ: fp.z - fp.halfDepth - MARGIN, maxZ: fp.z + fp.halfDepth + MARGIN,
+      })),
+    };
   }
-  return true;
+  return segmentRectCache;
+}
+
+type Interval = [number, number];
+
+/** Intervalo de t em que o segmento está dentro do retângulo (slab). */
+function rectInterval(
+  from: Position, dx: number, dz: number, rect: SegmentRect,
+): Interval | undefined {
+  let lo = 0;
+  let hi = 1;
+  if (Math.abs(dx) < 1e-12) {
+    if (from.x < rect.minX || from.x > rect.maxX) return undefined;
+  } else {
+    let t1 = (rect.minX - from.x) / dx;
+    let t2 = (rect.maxX - from.x) / dx;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    lo = Math.max(lo, t1);
+    hi = Math.min(hi, t2);
+  }
+  if (Math.abs(dz) < 1e-12) {
+    if (from.z < rect.minZ || from.z > rect.maxZ) return undefined;
+  } else {
+    let t1 = (rect.minZ - from.z) / dz;
+    let t2 = (rect.maxZ - from.z) / dz;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    lo = Math.max(lo, t1);
+    hi = Math.min(hi, t2);
+  }
+  return lo <= hi ? [lo, hi] : undefined;
+}
+
+/** Intervalo de t em que o segmento está dentro do disco da porta. */
+function discInterval(
+  from: Position, dx: number, dz: number,
+  center: { x: number; z: number }, radius: number,
+): Interval | undefined {
+  const fx = from.x - center.x;
+  const fz = from.z - center.z;
+  const a = dx * dx + dz * dz;
+  if (a < 1e-12) {
+    return fx * fx + fz * fz <= radius * radius ? [0, 1] : undefined;
+  }
+  const b = 2 * (fx * dx + fz * dz);
+  const c = fx * fx + fz * fz - radius * radius;
+  const discriminant = b * b - 4 * a * c;
+  if (discriminant < 0) return undefined;
+  const root = Math.sqrt(discriminant);
+  const lo = Math.max(0, (-b - root) / (2 * a));
+  const hi = Math.min(1, (-b + root) / (2 * a));
+  return lo <= hi ? [lo, hi] : undefined;
+}
+
+function subtractInterval(intervals: Interval[], cut: Interval): Interval[] {
+  const result: Interval[] = [];
+  for (const [lo, hi] of intervals) {
+    if (cut[1] <= lo || cut[0] >= hi) {
+      result.push([lo, hi]);
+      continue;
+    }
+    if (cut[0] > lo) result.push([lo, cut[0]]);
+    if (cut[1] < hi) result.push([cut[1], hi]);
+  }
+  return result;
+}
+
+function segmentWalkable(from: Position, to: Position): boolean {
+  const dx = to.x - from.x;
+  const dz = to.z - from.z;
+  const rects = segmentRects();
+  // Permitido, na ordem da regra pura: dentro da praça vale a praça
+  // (menos pegada+folga); fora dela, corredor de rua ou vão de porta.
+  const plazaInterval = rectInterval(from, dx, dz, rects.plaza);
+  let plazaAllowed: Interval[] = [];
+  if (plazaInterval) {
+    plazaAllowed = [plazaInterval];
+    for (const blocked of rects.plazaBlocked) {
+      const cut = rectInterval(from, dx, dz, blocked);
+      if (cut) plazaAllowed = subtractInterval(plazaAllowed, cut);
+    }
+  }
+  let streetDoorAllowed: Interval[] = [];
+  for (const streetRect of rects.streets) {
+    const interval = rectInterval(from, dx, dz, streetRect);
+    if (interval) streetDoorAllowed.push(interval);
+  }
+  for (const door of doors) {
+    const interval = discInterval(from, dx, dz, door, DOOR_APRON_M);
+    if (interval) streetDoorAllowed.push(interval);
+  }
+  if (plazaInterval) {
+    // Na praça, rua/porta não resgatam ponto bloqueado (regra pura).
+    streetDoorAllowed = streetDoorAllowed.flatMap(
+      (interval) => subtractInterval([interval], plazaInterval));
+  }
+  let allowed: Interval[] = [...plazaAllowed, ...streetDoorAllowed];
+  for (const forbiddenRect of rects.forbidden) {
+    const cut = rectInterval(from, dx, dz, forbiddenRect);
+    if (cut) allowed = subtractInterval(allowed, cut);
+    if (allowed.length === 0) return false;
+  }
+  // Cobertura total de [0,1] (com folga numérica de fronteira).
+  allowed.sort((a, b) => a[0] - b[0]);
+  let coveredUntil = 0;
+  for (const [lo, hi] of allowed) {
+    if (lo > coveredUntil + 1e-9) return false;
+    coveredUntil = Math.max(coveredUntil, hi);
+  }
+  return coveredUntil >= 1 - 1e-9;
 }
 
 /** Segmento livre até `to` (destino caminhável e sem sair da rua/calçada/praça)? */
@@ -399,69 +555,164 @@ export function separateBodies(
   isWalkable: (x: number, z: number) => boolean,
   minDistance: number = MIN_SEPARATION_M,
 ): number {
-  const tryMove = (body: SeparationBody, dx: number, dz: number): boolean => {
+  // Grade espacial (Fase L do PLANO-HUD §7.3, v2.0.0): célula do tamanho
+  // da distância mínima (≥ 0,8 m), então só vizinhos das 9 células em
+  // volta podem violar — com 500 corpos a passada consulta dezenas de
+  // pares, não 125 mil. A grade é reconstruída a cada passada e a
+  // filiação de cada corpo é atualizada no ato do empurrão, então ela
+  // nunca fica obsoleta no meio da passada (a objeção antiga): um par
+  // que se forma porque um terceiro empurrou alguém para perto é
+  // reexaminado na re-consulta do mesmo `i` ou na passada seguinte.
+  // A ordem de resolução é a mesma de antes (i crescente, j crescente),
+  // e as regras não mudam: âncora de fila não se move, empurrão para
+  // fora do caminho é recusado e o outro lado assume o empurrão todo.
+  const cellSize = Math.max(minDistance, MIN_PAIR_DISTANCE_M);
+  // Chave numérica da célula (sem string por consulta): coordenadas de
+  // célula são presas a ±32 mil células (~26 km) — corpo além disso cai
+  // na célula da borda e só gera candidato a mais, nunca a menos, porque
+  // a distância exata é conferida par a par.
+  const clampCell = (value: number) => Math.max(-32768, Math.min(32767, value));
+  const cellKeyOf = (cx: number, cz: number) =>
+    (clampCell(cx) + 32768) * 65536 + (clampCell(cz) + 32768);
+  const cellKey = (x: number, z: number) =>
+    cellKeyOf(Math.floor(x / cellSize), Math.floor(z / cellSize));
+  let grid = new Map<number, number[]>();
+  const bodyCell: number[] = new Array(bodies.length);
+  const rebuildGrid = () => {
+    grid = new Map();
+    for (let index = 0; index < bodies.length; index += 1) {
+      const key = cellKey(bodies[index].x, bodies[index].z);
+      bodyCell[index] = key;
+      const bucket = grid.get(key);
+      if (bucket) bucket.push(index);
+      else grid.set(key, [index]);
+    }
+  };
+  const moveBody = (index: number, nx: number, nz: number) => {
+    const body = bodies[index];
+    body.x = nx;
+    body.z = nz;
+    const key = cellKey(nx, nz);
+    if (key === bodyCell[index]) return;
+    const oldBucket = grid.get(bodyCell[index]);
+    if (oldBucket) {
+      const at = oldBucket.indexOf(index);
+      if (at >= 0) oldBucket.splice(at, 1);
+    }
+    bodyCell[index] = key;
+    const bucket = grid.get(key);
+    if (bucket) bucket.push(index);
+    else grid.set(key, [index]);
+  };
+  const tryMove = (index: number, dx: number, dz: number): boolean => {
+    const body = bodies[index];
     const nx = body.x + dx;
     const nz = body.z + dz;
     if (!isWalkable(nx, nz)) return false;
-    body.x = nx;
-    body.z = nz;
+    moveBody(index, nx, nz);
     return true;
   };
-  // Passadas até convergir (máx. 10): resolver um par pode empurrar um
-  // terceiro para cima de outro, então a passada seguinte reexamina todos
-  // os pares. A comparação é direta O(n²) por passada — sem grade espacial:
-  // a grade ficava obsoleta no meio da passada (corpos já movidos) e pares
-  // que se formavam ali não eram reexaminados até a próxima passada.
-  // Com 20 pessoas são 190 pares por passada; com 500, 125 mil — barato
-  // perto do A*, e a saída antecipada corta as passadas quando está limpo.
-  // O loop só sai quando todos os pares estão a `minDistance` (0,8 m) —
-  // não ao bater 0,7 m: sair a 0,7 deixava pares "no limite", e na
-  // passada seguinte o movimento os fechava para baixo de 0,7.
-  const countBelow = (threshold: number) => {
-    let count = 0;
-    for (let i = 0; i < bodies.length; i += 1) {
-      for (let j = i + 1; j < bodies.length; j += 1) {
-        if (Math.hypot(bodies[i].x - bodies[j].x, bodies[i].z - bodies[j].z) < threshold) {
-          count += 1;
-        }
+  /** Índices j > i nas 9 células em volta de `a`, em ordem crescente. */
+  const neighboursAfter = (i: number): number[] => {
+    const a = bodies[i];
+    const cx = Math.floor(a.x / cellSize);
+    const cz = Math.floor(a.z / cellSize);
+    const found: number[] = [];
+    for (let gx = cx - 1; gx <= cx + 1; gx += 1) {
+      for (let gz = cz - 1; gz <= cz + 1; gz += 1) {
+        const bucket = grid.get(cellKeyOf(gx, gz));
+        if (!bucket) continue;
+        for (const j of bucket) if (j > i) found.push(j);
       }
     }
-    return count;
+    if (found.length > 1) found.sort((left, right) => left - right);
+    return found;
   };
+  // Passadas até convergir (máx. 10): resolver um par pode empurrar um
+  // terceiro para cima de outro, então a passada seguinte reexamina os
+  // vizinhos. A saída antecipada é da própria passada: ela conta as
+  // violações que encontrou e, se não encontrou nenhuma, está limpo —
+  // sem varredura extra de todos os pares para conferir. O loop só sai
+  // quando todos os pares estão a `minDistance` (0,8 m) — não ao bater
+  // 0,7 m: sair a 0,7 deixava pares "no limite", e na passada seguinte
+  // o movimento os fechava para baixo de 0,7.
   for (let pass = 0; pass < 10; pass += 1) {
+    rebuildGrid();
+    let violations = 0;
     for (let i = 0; i < bodies.length; i += 1) {
       const a = bodies[i];
-      for (let j = i + 1; j < bodies.length; j += 1) {
-        const b = bodies[j];
-        const dx = b.x - a.x;
-        const dz = b.z - a.z;
-        const distance = Math.hypot(dx, dz);
-        if (distance >= minDistance) continue;
-        // Coincidência exata (mesma porta, mesmo instante): sem direção
-        // não há para onde empurrar — usa um ângulo determinístico por
-        // par (espiral dourada), para os dois nunca ficarem grudados.
-        const angle = distance < 1e-9
-          ? ((i * 7 + j * 13) * 2.39996) % (Math.PI * 2)
-          : Math.atan2(dz, dx);
-        const ux = Math.cos(angle);
-        const uz = Math.sin(angle);
-        const overlap = minDistance - distance;
-        if (a.anchored && b.anchored) continue;
-        if (a.anchored) {
-          tryMove(b, ux * overlap, uz * overlap);
-        } else if (b.anchored) {
-          tryMove(a, -ux * overlap, -uz * overlap);
-        } else {
-          // Os dois lados desviam; se um lado não pode (parede/lote),
-          // o outro assume o empurrão todo.
-          const movedA = tryMove(a, -ux * overlap / 2, -uz * overlap / 2);
-          const movedB = tryMove(b, ux * overlap / 2, uz * overlap / 2);
-          if (movedA && !movedB) tryMove(a, -ux * overlap / 2, -uz * overlap / 2);
-          if (movedB && !movedA) tryMove(b, ux * overlap / 2, uz * overlap / 2);
+      // Re-consulta depois de resolver: um empurrão pode trazer um corpo
+      // novo para perto de `a` ainda nesta passada. Quem já foi examinado
+      // neste `i` não volta (mesma semântica da varredura antiga).
+      let examined: Set<number> | undefined;
+      for (;;) {
+        const candidates = examined
+          ? neighboursAfter(i).filter((j) => !examined!.has(j))
+          : neighboursAfter(i);
+        if (candidates.length === 0) break;
+        let movedAny = false;
+        for (const j of candidates) {
+          (examined ??= new Set()).add(j);
+          const b = bodies[j];
+          const dx = b.x - a.x;
+          const dz = b.z - a.z;
+          const distance = Math.hypot(dx, dz);
+          if (distance >= minDistance) continue;
+          violations += 1;
+          // Coincidência exata (mesma porta, mesmo instante): sem direção
+          // não há para onde empurrar — usa um ângulo determinístico por
+          // par (espiral dourada), para os dois nunca ficarem grudados.
+          const angle = distance < 1e-9
+            ? ((i * 7 + j * 13) * 2.39996) % (Math.PI * 2)
+            : Math.atan2(dz, dx);
+          const ux = Math.cos(angle);
+          const uz = Math.sin(angle);
+          const overlap = minDistance - distance;
+          if (a.anchored && b.anchored) continue;
+          if (a.anchored) {
+            movedAny = tryMove(j, ux * overlap, uz * overlap) || movedAny;
+          } else if (b.anchored) {
+            movedAny = tryMove(i, -ux * overlap, -uz * overlap) || movedAny;
+          } else {
+            // Os dois lados desviam; se um lado não pode (parede/lote),
+            // o outro assume o empurrão todo.
+            const movedA = tryMove(i, -ux * overlap / 2, -uz * overlap / 2);
+            const movedB = tryMove(j, ux * overlap / 2, uz * overlap / 2);
+            movedAny = movedA || movedB || movedAny;
+            if (movedA && !movedB) tryMove(i, -ux * overlap / 2, -uz * overlap / 2);
+            if (movedB && !movedA) tryMove(j, ux * overlap / 2, uz * overlap / 2);
+            if (!movedA && !movedB) {
+              // Canto de porta/parede: o empurrão direto é recusado dos
+              // dois lados. Tenta outros ângulos (sempre só para ponto
+              // caminhável) antes de deixar o par sobreposto — a regra
+              // "nunca empurrar para fora do caminho" não muda.
+              for (let step = 1; step < 8 && !movedAny; step += 1) {
+                const turned = angle + (step * Math.PI) / 4;
+                const tx = Math.cos(turned) * overlap;
+                const tz = Math.sin(turned) * overlap;
+                movedAny = tryMove(j, tx, tz) || tryMove(i, -tx, -tz);
+              }
+            }
+          }
         }
+        // Sem empurrão nesta rodada, nenhum par novo pode ter se formado
+        // perto de `a`: re-consultar seria varrer as 9 células à toa.
+        if (!movedAny) break;
       }
     }
-    if (countBelow(minDistance) === 0) break;
+    if (violations === 0) break;
   }
-  return countBelow(MIN_PAIR_DISTANCE_M);
+  // Retorno: pares ainda abaixo de 0,7 m, contados na grade fresca
+  // (célula ≥ 0,7 m, então as 9 células em volta cobrem todos).
+  rebuildGrid();
+  let remaining = 0;
+  for (let i = 0; i < bodies.length; i += 1) {
+    for (const j of neighboursAfter(i)) {
+      if (Math.hypot(bodies[i].x - bodies[j].x, bodies[i].z - bodies[j].z)
+        < MIN_PAIR_DISTANCE_M) {
+        remaining += 1;
+      }
+    }
+  }
+  return remaining;
 }

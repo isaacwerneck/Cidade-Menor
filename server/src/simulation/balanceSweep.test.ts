@@ -163,7 +163,7 @@ function growthFixture(seed: number): WorldState {
       seq += 1;
       const ageYears = 22 + (seq % 7);
       clones.push({
-        ...template,
+        ...structuredClone(template),
         id: `resident-growth-${seq}`,
         name: `Morador Crescimento ${seq}`,
         ageYears,
